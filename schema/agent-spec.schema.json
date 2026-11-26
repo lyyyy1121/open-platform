@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agent-spec.dev/schemas/agent-spec.schema.json",
   "title": "Composable Agent Spec (agent.yaml)",
-  "description": "A Terraform-style, harness-agnostic composable agent specification. An agent is assembled from independently-validatable blocks, each conforming to an established industry standard:\n  - plugin          -> Agent Plugins Specification 1.1.0 (plugin.json)\n  - skills          -> Agent Skills open standard (SKILL.md + frontmatter)\n  - tools.mcp       -> Agent Plugins 1.1.0 mcp.json (Model Context Protocol)\n  - tools.functions -> OpenAI function-calling JSON Schema\n  - guardrails      -> AgentSpec (ICSE 2026) trigger-check-enforce runtime enforcement\n  - trajectory      -> ATIF v1.8 (Agent Trajectory Interchange Format)\n  - workflow        -> NVIDIA NeMo Agent Toolkit _type orchestration discriminator\n  - model/harness   -> LiteLLM provider-prefixed model + pluggable harness adapter",
+  "description": "A harness-agnostic, composable open agent specification reducing M capability ecosystems x N execution harnesses to M + N via five physical seams (Turn Envelope, MCP Bus, Workspace Staging, Tool Lifecycle Hooks, OS Sandbox & L7 Proxy).\n\nStandards alignment:\n  - plugin    -> Agent Plugins Specification 1.1.0 (plugin.json)\n  - skills    -> Agent Skills open standard (SKILL.md + frontmatter)\n  - mcp       -> Agent Plugins 1.1.0 mcp.json (Model Context Protocol: Tools, Resources, Prompts)\n  - tools     -> OpenAI function-calling JSON Schema + isolated sub-agent delegation\n  - memory    -> Pluggable episodic/semantic memory (auto_inject envelope + agentic MCP)\n  - rag       -> Pluggable knowledge retrieval & reranking with RBAC passthrough\n  - workflow  -> Cross-agent / cross-harness deterministic orchestration graph\n  - guardrails-> ICSE 2026 AgentSpec (trigger -> CEL check / fn / prompt -> enforce)\n  - trajectory-> ATIF v1.8 (with whitebox/bridged/observed fidelity tagging for SFT/RL)\n  - eval      -> ATIF-driven offline & cross-harness matrix evaluation",
   "type": "object",
   "additionalProperties": false,
   "required": ["spec_version", "name"],
@@ -24,30 +24,30 @@
     },
 
     "uses": {
-      "description": "Composable plugin/bundle imports merged into this agent prior to compilation. String shorthand ('org/pack@1.2.0' or './packs/base') or structured import with explicit override policy.",
+      "description": "External Agent Plugins / capability packs merged into this spec before compilation.",
       "type": "array",
       "items": { "$ref": "#/$defs/PluginImport" }
     },
 
     "plugin": {
-      "description": "Optional packaging/distribution manifest. When present, this agent image can be compiled into a standalone Agent Plugins 1.1.0 package (plugin.json).",
+      "description": "Optional packaging manifest to export THIS agent as a standalone Agent Plugins 1.1.0 artifact (plugin.json).",
       "$ref": "https://agent-spec.dev/schemas/plugin.schema.json"
     },
 
     "model": {
-      "description": "Default LLM configuration. Optional when the selected harness owns model selection or when a sub-agent uses its harness default.",
+      "description": "Default LLM and modality contract. Optional when the harness owns model selection or when top-level `workflow` delegates all LLM work to sub-agents.",
       "$ref": "#/$defs/ModelSpec"
     },
 
     "models": {
-      "description": "Optional named model pool for multi-model workflows (workflow.llm_name) and LLM-judge guardrails (guardrails.policies[].model). The reserved name 'default' implicitly aliases top-level `model`.",
+      "description": "Optional named model pool for multi-model routing (`workflow`, `guardrails`, `eval`). Reserved key 'default' implicitly aliases `model`.",
       "type": "object",
       "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
       "additionalProperties": { "$ref": "#/$defs/ModelSpec" }
     },
 
     "harness": {
-      "description": "Pluggable executor adapter — the single execution seam. Swap `harness.adapter` to target an in-process loop, vendor SDK, ACP/CLI subprocess, or native TUI.",
+      "description": "Node-level execution kernel. When combined with top-level `workflow`, serves only as the default inherited harness for sub-agents that omit their own `harness`.",
       "type": "object",
       "additionalProperties": false,
       "required": ["adapter"],
@@ -56,6 +56,16 @@
           "type": "string",
           "pattern": "^([a-z0-9][a-z0-9_-]*|(acp|custom):[a-zA-Z0-9_.:-]+)$",
           "description": "Canonical adapter id: omnigent, claude-sdk, agents-sdk, codex, cursor, antigravity, copilot, pi, <vendor>-native, acp:<slug>, or custom:<dotted>."
+        },
+        "hermetic": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true (default), isolates the harness from host-global skills, MCPs, and user memory (~/.claude, ~/.codex, ambient CLAUDE.md) so runs are reproducible."
+        },
+        "stateless": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, each invocation runs single-turn without retaining conversation history."
         },
         "timeout": {
           "type": "integer",
@@ -67,54 +77,11 @@
           "type": "integer",
           "minimum": 1,
           "default": 1000,
-          "description": "Maximum agent loop iterations per task."
+          "description": "Maximum internal agent loop iterations per task."
         },
         "retry": { "$ref": "#/$defs/RetryPolicy" },
-        "config": {
-          "type": "object",
-          "description": "Adapter-specific options validated against the target adapter's own config schema (e.g. permission_mode, system_prompt_mode, context_files).",
-          "additionalProperties": true
-        }
-      }
-    },
-
-    "instructions": {
-      "description": "User-authored system prompt: inline text OR relative path to a .md file (e.g. AGENTS.md). Framework lifecycle instructions are appended at runtime and never encoded here.",
-      "type": "string"
-    },
-
-    "interaction": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "conversational": { "type": "boolean", "default": true },
-        "modalities": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "input": {
-              "type": "array",
-              "items": { "enum": ["text", "image", "audio", "video", "file"] },
-              "uniqueItems": true,
-              "default": ["text"]
-            },
-            "output": {
-              "type": "array",
-              "items": { "enum": ["text", "image", "audio"] },
-              "uniqueItems": true,
-              "default": ["text"]
-            }
-          }
-        }
-      }
-    },
-
-    "context": {
-      "description": "Context window compaction and scoped session/user memory declarations.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
         "compaction": {
+          "description": "Context window compaction policy. Governs in-process loops and cold cross-harness rebuilds; stateful external harnesses own live in-session compaction.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -122,37 +89,35 @@
               "type": "number",
               "exclusiveMinimum": 0,
               "maximum": 1,
-              "default": 0.8,
-              "description": "Fraction of model context window that triggers proactive compaction."
+              "default": 0.8
             },
             "recent_window": {
               "type": "integer",
               "minimum": 0,
-              "default": 5,
-              "description": "Number of recent iterations protected verbatim from compaction."
+              "default": 5
             }
           }
         },
-        "memory": {
+        "config": {
           "type": "object",
-          "description": "Named key-value/semantic memory stores mounted into the session.",
-          "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "scope": {
-                "enum": ["per_session", "per_user", "cross_user"],
-                "default": "per_session"
-              }
-            }
-          }
+          "description": "Adapter-specific options validated against the target adapter's config schema.",
+          "additionalProperties": true
         }
       }
     },
 
+    "workflow": {
+      "description": "Optional graph-level orchestrator across sub-agents (potentially on heterogeneous harnesses) and deterministic tools. Nodes exchange explicit structured outputs/artifacts rather than private harness session state.",
+      "$ref": "#/$defs/WorkflowSpec"
+    },
+
+    "instructions": {
+      "description": "User-authored system prompt: inline text OR relative path to a .md file (e.g. AGENTS.md). Framework lifecycle instructions are appended at runtime.",
+      "type": "string"
+    },
+
     "skills": {
-      "description": "On-demand skills and slash commands. Each entry is a relative directory path containing SKILL.md or an inline skill object.",
+      "description": "Portable Agent Skills and /slash commands (`SKILL.md` directories or inline skill objects).",
       "type": "array",
       "items": {
         "oneOf": [
@@ -162,13 +127,20 @@
       }
     },
 
+    "mcp": {
+      "description": "First-class Model Context Protocol servers (Tools + Resources + Prompts), mapping 1:1 to Agent Plugins 1.1.0 `mcp.json`. Tool allowlists (`allowed_tools`) and proxy overrides live under `extensions['dev.agent-spec']`.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
+      "additionalProperties": { "$ref": "https://agent-spec.dev/schemas/mcp.schema.json#/$defs/server" }
+    },
+
     "tools": {
+      "description": "Platform-hosted capabilities bridged to any harness via HarnessBridge: builtins, OpenAI-shaped functions, and sub-agent delegations.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "builtins": {
           "type": "array",
-          "description": "Platform-provided builtin tools (web_search, web_fetch, web_read, ...). String name or {name, ...config}.",
           "items": {
             "oneOf": [
               { "type": "string", "minLength": 1 },
@@ -183,25 +155,18 @@
         },
         "functions": {
           "type": "array",
-          "description": "Callable tools in OpenAI function-calling shape.",
           "items": { "$ref": "https://agent-spec.dev/schemas/function-tool.schema.json" }
-        },
-        "mcp": {
-          "type": "object",
-          "description": "Named MCP servers conforming to Agent Plugins 1.1.0 mcp.json server variants (stdio | streamable-http | sse).",
-          "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
-          "additionalProperties": { "$ref": "https://agent-spec.dev/schemas/mcp.schema.json#/$defs/server" }
         },
         "agents": {
           "type": "array",
-          "description": "Allowlist of sub-agents this agent may delegate to. Bare sub-agent name or structured delegation contract.",
+          "description": "Allowlist of sub-agents callable dynamically by the model.",
           "items": { "$ref": "#/$defs/AgentDelegation" }
         }
       }
     },
 
     "agents": {
-      "description": "Sub-agent definitions (isolated by default — no implicit tool or skill inheritance). Each entry is either a relative path to a sub-agent directory/YAML or an inline AgentSpec.",
+      "description": "Isolated sub-agent definitions (relative directory/YAML path or inline AgentSpec). Each sub-agent may run on its own `harness` and `model`.",
       "type": "array",
       "items": {
         "oneOf": [
@@ -211,59 +176,18 @@
       }
     },
 
-    "workflow": {
-      "description": "Optional declarative control-plane orchestration (NeMo _type discriminator). When omitted, the agent runs as a single harness loop.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["_type"],
-      "properties": {
-        "_type": {
-          "type": "string",
-          "pattern": "^(react_agent|sequential|fanout|supervisor|router|custom:[a-zA-Z_][a-zA-Z0-9_.:]*)$",
-          "description": "Built-in orchestration topology or custom:<dotted> builder."
-        },
-        "llm_name": {
-          "type": "string",
-          "description": "Model reference ('default' or a key declared in `models`)."
-        },
-        "tool_names": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Tools bound to this workflow controller (must resolve to declared tools)."
-        },
-        "agent_names": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Sub-agents bound to this workflow (must resolve to declared agents)."
-        },
-        "system_prompt": { "type": "string" },
-        "max_retries": { "type": "integer", "minimum": 0 },
-        "steps": {
-          "type": "array",
-          "description": "Explicit DAG/pipeline nodes for sequential, fanout, or router topologies.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["id"],
-            "properties": {
-              "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
-              "agent": { "type": "string", "description": "Target sub-agent name." },
-              "tool": { "type": "string", "description": "Target deterministic tool name." },
-              "llm_name": { "type": "string", "description": "Model key in `models` or 'default'." },
-              "depends_on": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
-            }
-          }
-        },
-        "config": {
-          "type": "object",
-          "description": "Topology-specific parameters for custom:<dotted> workflows.",
-          "additionalProperties": true
-        }
-      }
+    "memory": {
+      "description": "Pluggable episodic/semantic/procedural memory subsystem lowered onto Turn Envelope injection (`auto_inject`) and/or Reverse MCP tools (`agentic`).",
+      "$ref": "#/$defs/MemorySpec"
+    },
+
+    "rag": {
+      "description": "Pluggable enterprise knowledge retrieval, reranking, and RBAC-filtered corpus grounding lowered onto Turn Envelope (`passive`) and/or MCP tools/resources (`agentic`).",
+      "$ref": "#/$defs/RagSpec"
     },
 
     "guardrails": {
-      "description": "Harness-agnostic runtime enforcement gates (aligned with ICSE 2026 AgentSpec: trigger -> check -> enforce).",
+      "description": "Harness-agnostic runtime enforcement gates (ICSE 2026 AgentSpec: trigger -> CEL check / fn / prompt -> enforce).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -271,7 +195,12 @@
           "type": "integer",
           "minimum": 1,
           "default": 86400,
-          "description": "Default human-in-the-loop approval timeout in seconds (fail-closed to DENY on expiry)."
+          "description": "Human-in-the-loop approval timeout in seconds (fail-closed to DENY on expiry)."
+        },
+        "mcp_enforcement": {
+          "enum": ["auto", "gateway"],
+          "default": "auto",
+          "description": "'auto' uses native PreToolUse hooks when supported by the harness and falls back to routing external `mcp` servers through HarnessBridge's transparent MCP proxy so tool policies are never bypassed; 'gateway' forces proxy routing."
         },
         "labels": {
           "type": "object",
@@ -293,7 +222,7 @@
     },
 
     "sandbox": {
-      "description": "Execution environment and secretless network/filesystem boundary for local tools and CLI harnesses.",
+      "description": "OS/container execution isolation and secretless L7 network/credential boundary.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -326,11 +255,11 @@
         "egress_rules": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
-          "description": "L7 allowlist rules: '[METHODS] host[/path-glob]', e.g. 'GET api.arxiv.org/**' or 'api.arxiv.org'. Requires hard network isolation (linux_bwrap, darwin_seatbelt, or container)."
+          "description": "L7 allowlist rules: '[METHODS] host[/path-glob]'. Requires an isolating sandbox backend."
         },
         "credential_proxy": {
           "type": "array",
-          "description": "Host-bound secretless credential injection via the egress proxy. Real secrets stay in the host process and never enter the sandbox environment.",
+          "description": "Host-bound secretless credential injection via the L7 egress proxy.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -351,7 +280,7 @@
     },
 
     "trajectory": {
-      "description": "ATIF trajectory emission policy — configures how the runtime records runs into ATIF documents (validated against trajectory.schema.json).",
+      "description": "ATIF v1.8 trajectory emission policy. Emitted documents carry `extra.fidelity` (`full_whitebox` | `bridged_events` | `tui_observed`) so SFT/RL pipelines filter out lossy black-box traces.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -377,23 +306,22 @@
         "redact": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
-          "description": "Regex patterns scrubbed from messages and observations prior to sink emission."
+          "description": "Regex patterns scrubbed prior to sink emission."
         },
         "sink": {
           "enum": ["jsonl", "jsonl.zstd", "otel-logs", "file"],
           "default": "jsonl"
         },
-        "path": {
-          "type": "string",
-          "description": "Output path template when sink is 'file', 'jsonl', or 'jsonl.zstd'."
-        }
+        "path": { "type": "string" }
       }
     },
 
-    "params": {
-      "type": "object",
-      "description": "User-defined parameters readable by skills and tools; opaque to the runtime.",
-      "additionalProperties": true
+    "eval": {
+      "description": "Pluggable ATIF-driven evaluation & cross-harness benchmark suite (inline or relative YAML path).",
+      "oneOf": [
+        { "type": "string", "minLength": 1, "description": "Relative path to an external eval suite YAML." },
+        { "$ref": "#/$defs/EvalSpec" }
+      ]
     }
   },
 
@@ -409,10 +337,10 @@
             "ref": { "type": "string", "minLength": 1 },
             "version": { "type": "string" },
             "integrity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-            "override": {
-              "type": "boolean",
-              "default": false,
-              "description": "When true, same-name components in this import may replace earlier imports."
+            "override": { "type": "boolean", "default": false },
+            "with": {
+              "type": "object",
+              "description": "Typed template parameters scoped to this imported plugin."
             }
           }
         }
@@ -432,14 +360,30 @@
         "context_window": { "type": ["integer", "null"], "minimum": 1 },
         "reasoning_effort": { "enum": ["low", "medium", "high", "xhigh"] },
         "max_completion_tokens": { "type": "integer", "minimum": 1 },
+        "modalities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "type": "array",
+              "items": { "enum": ["text", "image", "audio", "video", "file"] },
+              "uniqueItems": true,
+              "default": ["text"]
+            },
+            "output": {
+              "type": "array",
+              "items": { "enum": ["text", "image", "audio"] },
+              "uniqueItems": true,
+              "default": ["text"]
+            }
+          }
+        },
         "connection": {
           "type": "object",
-          "description": "Endpoint/header overrides (base_url, aws_region, ...). ${VAR} resolved at deploy boundary.",
           "additionalProperties": { "type": "string" }
         },
         "auth": {
           "type": "object",
-          "description": "Explicit credential binding: api_key | provider | cli_login | oauth | databricks.",
           "required": ["type"],
           "properties": {
             "type": { "enum": ["api_key", "provider", "cli_login", "oauth", "databricks"] }
@@ -447,9 +391,196 @@
           "additionalProperties": true
         },
         "fallback_models": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "extra": {
+        "extra": { "type": "object" }
+      }
+    },
+
+    "MemorySpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$",
+          "description": "Memory backend adapter: builtin, mem0, reme, atommem, zep, pgvector, file, or custom:<dotted>."
+        },
+        "mount": {
+          "enum": ["hybrid", "auto_inject", "agentic"],
+          "default": "hybrid",
+          "description": "How memory attaches to harnesses: 'auto_inject' (Turn Envelope <untrusted_memory> recall + post-turn extraction), 'agentic' (Reverse MCP recall/store/forget tools), or 'hybrid' (both)."
+        },
+        "scopes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["per_session", "per_user", "cross_user"] },
+          "default": ["per_session"]
+        },
+        "write_policy": {
+          "enum": ["auto_extract", "explicit_tool", "readonly"],
+          "default": "auto_extract"
+        },
+        "top_k": { "type": "integer", "minimum": 1, "default": 5 },
+        "config": {
           "type": "object",
-          "description": "Pass-through generation kwargs (temperature, top_p, ...)."
+          "description": "Backend-specific connection/collection parameters (${VAR} expanded at deploy boundary).",
+          "additionalProperties": true
+        }
+      }
+    },
+
+    "RagSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "sources"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$",
+          "description": "Retriever backend: hybrid, codegraph, llamaindex, ragflow, dify, nim_retriever, or custom:<dotted>."
+        },
+        "mount": {
+          "enum": ["agentic", "passive", "hybrid"],
+          "default": "agentic",
+          "description": "'agentic' exposes knowledge_search/knowledge_read via Reverse MCP; 'passive' pre-retrieves on user turn into <untrusted_knowledge>; 'hybrid' enables both."
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "index"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
+              "index": { "type": "string", "minLength": 1, "description": "Index URI, collection id, or relative corpus path." },
+              "description": { "type": "string" }
+            }
+          }
+        },
+        "top_k": { "type": "integer", "minimum": 1, "default": 8 },
+        "reranker": { "type": "string", "description": "Optional reranker model or provider id." },
+        "acl_passthrough": {
+          "type": "boolean",
+          "default": true,
+          "description": "Forward caller principal identity from host to retriever for document-level RBAC without exposing tokens inside the sandbox."
+        },
+        "config": { "type": "object", "additionalProperties": true }
+      }
+    },
+
+    "WorkflowSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["_type", "steps"],
+      "properties": {
+        "_type": {
+          "type": "string",
+          "pattern": "^(sequential|fanout|router|loop|supervisor|custom:[a-zA-Z_][a-zA-Z0-9_.:]*)$",
+          "description": "Cross-agent / cross-harness graph topology."
+        },
+        "llm_name": {
+          "type": "string",
+          "description": "Controller model reference ('default', key in `models`, or LiteLLM id) for router/supervisor."
+        },
+        "max_loops": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3,
+          "description": "Maximum review/refinement iterations for `loop` or `supervisor` topologies."
+        },
+        "max_retries": { "type": "integer", "minimum": 0 },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
+              "agent": { "type": "string", "description": "Target sub-agent declared in `agents`." },
+              "tool": { "type": "string", "description": "Target deterministic tool declared in `tools`." },
+              "depends_on": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+              "isolation": {
+                "enum": ["shared", "worktree", "cow_sandbox", "readonly"],
+                "default": "shared",
+                "description": "Workspace isolation mode — parallel write branches should set 'worktree' or 'cow_sandbox'."
+              },
+              "when": {
+                "type": "string",
+                "description": "Optional CEL guard over upstream step outputs controlling conditional execution or loop exit."
+              },
+              "handoff_schema": {
+                "type": "object",
+                "description": "Optional JSON Schema enforced on this step's structured output before handing off across harnesses."
+              }
+            }
+          }
+        },
+        "config": { "type": "object", "additionalProperties": true }
+      }
+    },
+
+    "EvalSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dataset", "evaluators"],
+      "properties": {
+        "dataset": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative path to evaluation dataset (.jsonl or .yaml)."
+        },
+        "isolation": {
+          "enum": ["cow_sandbox", "worktree", "mock_writes"],
+          "default": "cow_sandbox",
+          "description": "Side-effect containment applied to every evaluation run."
+        },
+        "matrix": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional cross-harness x cross-model benchmark matrix.",
+          "properties": {
+            "harnesses": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+            "models": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+          }
+        },
+        "evaluators": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
+              "type": {
+                "enum": [
+                  "trajectory_match",
+                  "llm_rubric",
+                  "rag_groundedness",
+                  "script",
+                  "custom"
+                ]
+              },
+              "model": { "type": "string", "description": "Judge model key in `models` or LiteLLM id." },
+              "rubric": { "type": "string" },
+              "script": { "type": "string", "description": "Relative verification command/script for type='script'." },
+              "callable": { "type": "string", "description": "Dotted evaluator path for type='custom'." },
+              "min_score": { "type": "number", "minimum": 0, "maximum": 1 },
+              "config": { "type": "object", "additionalProperties": true }
+            }
+          }
+        },
+        "gates": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min_pass_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+            "max_cost_usd": { "type": "number", "minimum": 0 },
+            "max_p95_latency_s": { "type": "number", "exclusiveMinimum": 0 }
+          }
         }
       }
     },
@@ -463,17 +594,12 @@
           "required": ["name"],
           "properties": {
             "name": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
-            "mode": {
-              "enum": ["sync", "async"],
-              "default": "sync",
-              "description": "sync exposes the sub-agent as a blocking tool call; async dispatches via session/inbox with auto-wake."
-            },
+            "mode": { "enum": ["sync", "async"], "default": "sync" },
             "pass_history": { "type": "boolean", "default": false },
             "max_sessions": { "type": "integer", "minimum": 1 },
             "isolation": {
-              "enum": ["shared", "worktree"],
-              "default": "shared",
-              "description": "Filesystem workspace isolation when delegating coding tasks."
+              "enum": ["shared", "worktree", "cow_sandbox", "readonly"],
+              "default": "shared"
             }
           }
         }
@@ -486,22 +612,17 @@
       "required": ["name", "type"],
       "properties": {
         "name": { "type": "string", "minLength": 1 },
-        "type": {
-          "enum": ["rule", "function", "prompt"],
-          "description": "Discriminator: 'rule' (pure declarative CEL check + enforce), 'function' (callable evaluator), or 'prompt' (LLM classifier)."
-        },
+        "type": { "enum": ["rule", "function", "prompt"] },
         "on": {
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "string",
             "pattern": "^(request|response|llm_request|llm_response|(tool_call|tool_result)(:[a-zA-Z0-9_.-]+)?)$"
-          },
-          "description": "Loop phases that trigger evaluation. Tool-name narrowing (:tool) is valid only on tool_call and tool_result."
+          }
         },
         "condition": {
           "type": "object",
-          "description": "Label-equality gate evaluated prior to check/callable/prompt.",
           "additionalProperties": {
             "oneOf": [
               { "type": "string" },
@@ -510,7 +631,6 @@
           }
         },
         "check": {
-          "description": "Side-effect-free CEL predicate over (event, state, args). Guaranteed to terminate.",
           "type": "object",
           "additionalProperties": false,
           "required": ["expr"],
@@ -520,7 +640,6 @@
           }
         },
         "function": {
-          "description": "Callable dotted import path or factory {path, arguments}.",
           "oneOf": [
             { "type": "string", "minLength": 1 },
             {
@@ -534,33 +653,13 @@
             }
           ]
         },
-        "prompt": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Classifier rubric for type='prompt' policies."
-        },
-        "model": {
-          "type": "string",
-          "description": "Classifier model key in `models` or LiteLLM model id (for type='prompt' or llm_self_examine)."
-        },
-        "timeout": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 30,
-          "description": "Classifier evaluation timeout in seconds."
-        },
-        "ask_timeout": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Per-policy override for human approval timeout."
-        },
-        "set_labels": {
-          "type": "array",
-          "items": { "type": "string" }
-        },
+        "prompt": { "type": "string", "minLength": 1 },
+        "model": { "type": "string" },
+        "timeout": { "type": "integer", "minimum": 1, "default": 30 },
+        "ask_timeout": { "type": "integer", "minimum": 1 },
+        "set_labels": { "type": "array", "items": { "type": "string" } },
         "config": { "type": "object" },
         "enforce": {
-          "description": "Enforcement action applied when the rule/policy triggers.",
           "type": "object",
           "additionalProperties": false,
           "required": ["action"],
@@ -576,10 +675,7 @@
               ]
             },
             "reason": { "type": "string" },
-            "params": {
-              "type": "object",
-              "description": "Parameters for redirect (updated args) or invoke_action (corrective tool + args)."
-            }
+            "params": { "type": "object" }
           }
         }
       },

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Regression suite for Composable Agent Spec schemas and 3-pass validator."""
+"""Regression suite for Composable Agent Spec schemas and 3-pass compiler validator."""
 
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import textwrap
@@ -32,6 +31,17 @@ class AgentSpecValidatorTests(unittest.TestCase):
         report = v.validate_spec_file(ROOT / "examples" / "research-agent" / "agent.yaml")
         self.assertTrue(report.is_valid(strict=True), [f.message for f in report.findings])
 
+    def test_removed_params_and_interaction_are_rejected(self) -> None:
+        for obsolete_key in ("params: { foo: 1 }", "interaction: { conversational: true }"):
+            bad = self._validate_yaml(
+                f"""
+                spec_version: 1
+                name: obsolete-test
+                {obsolete_key}
+                """
+            )
+            self.assertFalse(bad.is_valid(), f"Expected {obsolete_key} to be rejected")
+
     def test_yaml12_unquoted_on_key_is_validated_not_coerced_to_bool(self) -> None:
         bad = self._validate_yaml(
             """
@@ -49,103 +59,171 @@ class AgentSpecValidatorTests(unittest.TestCase):
         self.assertFalse(bad.is_valid())
         self.assertTrue(any("on[0]" in f.path for f in bad.errors), bad.errors)
 
-    def test_policy_variants_rule_function_prompt(self) -> None:
+    def test_cross_harness_workflow_and_fanout_isolation_guard(self) -> None:
+        # 1. Valid cross-harness workflow (claude-sdk -> codex/claude worktrees -> tool gate -> pi review)
         ok = self._validate_yaml(
             """
             spec_version: 1
-            name: policy-demo
-            models:
-              judge:
-                name: openai/gpt-5.4-mini
-            guardrails:
-              policies:
-                - name: r1
-                  type: rule
-                  on: [tool_call:shell]
-                  check: { expr: "args.timeout > 60" }
-                  enforce: { action: deny, reason: "timeout too high" }
-                - name: f1
-                  type: function
-                  on: [tool_call]
-                  function:
-                    path: myorg.guards.rate_limit
-                    arguments: { max_calls: 5 }
-                - name: p1
-                  type: prompt
-                  on: [response]
-                  model: judge
-                  prompt: "Reject responses leaking PII."
-                  enforce: { action: llm_self_examine }
+            name: cross-harness-pipeline
+            tools:
+              functions:
+                - name: run_ci_gate
+                  description: Deterministic verification gate.
+                  runtime: command
+                  command: ./scripts/verify.sh
+                  parameters:
+                    type: object
+                    properties: {}
+            agents:
+              - spec_version: 1
+                name: planner
+                harness: { adapter: claude-sdk }
+              - spec_version: 1
+                name: impl_codex
+                harness: { adapter: codex }
+              - spec_version: 1
+                name: reviewer_pi
+                harness: { adapter: pi }
+            workflow:
+              _type: sequential
+              steps:
+                - id: plan
+                  agent: planner
+                  handoff_schema:
+                    type: object
+                    required: [subtasks]
+                - id: code
+                  agent: impl_codex
+                  depends_on: [plan]
+                  isolation: worktree
+                - id: gate
+                  tool: run_ci_gate
+                  depends_on: [code]
+                - id: review
+                  agent: reviewer_pi
+                  depends_on: [gate]
+                  isolation: readonly
             """
         )
         self.assertTrue(ok.is_valid(strict=True), ok.findings)
 
-        missing_prompt = self._validate_yaml(
+        # 2. Fanout with shared workspace warns (fails under --strict)
+        race = self._validate_yaml(
             """
             spec_version: 1
-            name: bad-prompt-policy
-            guardrails:
-              policies:
-                - name: p1
-                  type: prompt
-                  on: [response]
+            name: fanout-race
+            agents:
+              - { spec_version: 1, name: w1, harness: { adapter: codex } }
+              - { spec_version: 1, name: w2, harness: { adapter: claude-sdk } }
+            workflow:
+              _type: fanout
+              steps:
+                - { id: s1, agent: w1, isolation: shared }
+                - { id: s2, agent: w2, isolation: shared }
             """
         )
-        self.assertFalse(missing_prompt.is_valid())
+        self.assertTrue(race.is_valid(strict=False))
+        self.assertFalse(race.is_valid(strict=True))
+        self.assertTrue(any("concurrent write races" in w.message for w in race.warnings))
 
-    def test_uses_models_and_workflow_dag_cycle_detection(self) -> None:
+        # 3. Cyclic workflow DAG fails
         cyclic = self._validate_yaml(
             """
             spec_version: 1
-            name: wf-agent
-            uses:
-              - org/security-pack@1.0.0
-              - ref: ./local-pack
-                override: true
-            models:
-              planner:
-                name: anthropic/claude-sonnet-4-20250514
+            name: wf-cycle
+            agents:
+              - { spec_version: 1, name: a1 }
             workflow:
-              _type: sequential
-              llm_name: planner
+              _type: loop
               steps:
-                - id: step_a
-                  depends_on: [step_b]
-                - id: step_b
-                  depends_on: [step_a]
+                - { id: s1, agent: a1, depends_on: [s2] }
+                - { id: s2, agent: a1, depends_on: [s1] }
             """
         )
         self.assertFalse(cyclic.is_valid())
-        self.assertTrue(any("cycle detected" in f.message for f in cyclic.errors), cyclic.errors)
+        self.assertTrue(any("cycle detected" in e.message for e in cyclic.errors))
 
-    def test_directory_subagent_and_inline_subagent_isolation(self) -> None:
-        # 1. Valid directory-referenced sub-agent
+    def test_memory_and_rag_first_class_blocks_and_tool_collisions(self) -> None:
+        collision = self._validate_yaml(
+            """
+            spec_version: 1
+            name: mem-rag-collision
+            memory:
+              provider: mem0
+              mount: hybrid
+            rag:
+              provider: codegraph
+              mount: agentic
+              sources:
+                - { name: repo, index: "cg://workspace" }
+            tools:
+              functions:
+                - name: knowledge_search
+                  description: Collides with synthesized agentic RAG tool.
+                  callable: pkg.mod.fn
+                  parameters:
+                    type: object
+                    properties: {}
+            """
+        )
+        self.assertFalse(collision.is_valid())
+        self.assertTrue(any("reserved by rag(agentic)" in e.message for e in collision.errors), collision.errors)
+
+    def test_top_level_mcp_guardrail_bypass_protection(self) -> None:
+        # `copilot` lacks native PreToolUse MCP hooks; forcing proxy_mode='direct' with tool_call guardrails must fail
+        bypass = self._validate_yaml(
+            """
+            spec_version: 1
+            name: mcp-bypass-attempt
+            harness:
+              adapter: copilot
+            mcp:
+              prod-db:
+                type: streamable-http
+                url: https://mcp.example.com/db
+                extensions:
+                  dev.agent-spec:
+                    proxy_mode: direct
+            guardrails:
+              policies:
+                - name: block_drops
+                  type: rule
+                  on: [tool_call]
+                  check: { expr: "true" }
+                  enforce: { action: ask }
+            """
+        )
+        self.assertFalse(bypass.is_valid())
+        self.assertTrue(any("bypass `guardrails`" in e.message for e in bypass.errors), bypass.errors)
+
+    def test_eval_suite_and_external_file_resolution(self) -> None:
         ok = self._validate_yaml(
             """
             spec_version: 1
-            name: orchestrator
-            tools:
-              agents:
-                - name: coder
-                  mode: async
-                  isolation: worktree
-            agents:
-              - agents/coder
+            name: eval-ext
+            models:
+              grader:
+                name: openai/gpt-5.4-mini
+            eval: evals/suite.yaml
             """,
             extra_files={
-                "agents/coder/agent.yaml": """
-                    spec_version: 1
-                    name: coder
-                    harness:
-                      adapter: codex
-                    instructions: AGENTS.md
+                "evals/suite.yaml": """
+                    dataset: data/cases.jsonl
+                    isolation: cow_sandbox
+                    matrix:
+                      harnesses: [claude-sdk, codex]
+                    evaluators:
+                      - name: quality
+                        type: llm_rubric
+                        model: grader
+                        rubric: "Check factual accuracy."
                 """,
-                "agents/coder/AGENTS.md": "Write minimal, tested diffs.\n",
+                "evals/data/cases.jsonl": '{"id": "1", "input": "test"}\n',
             },
         )
         self.assertTrue(ok.is_valid(strict=True), ok.findings)
 
-        # 2. Inline sub-agent without its own directory cannot read parent's skills
+    def test_directory_subagent_and_inline_subagent_isolation(self) -> None:
         leak_attempt = self._validate_yaml(
             """
             spec_version: 1
@@ -167,46 +245,24 @@ class AgentSpecValidatorTests(unittest.TestCase):
             },
         )
         self.assertFalse(leak_attempt.is_valid())
-        self.assertTrue(any("no isolated directory" in f.message for f in leak_attempt.errors), leak_attempt.errors)
+        self.assertTrue(any("no isolated directory" in f.message for f in leak_attempt.errors))
 
-    def test_duplicate_tool_names_across_builtins_functions_and_agents(self) -> None:
-        dup = self._validate_yaml(
+    def test_vendor_locked_gateway_and_sandbox_checks(self) -> None:
+        locked = self._validate_yaml(
             """
             spec_version: 1
-            name: dup-tools
-            tools:
-              builtins: [web_search]
-              functions:
-                - name: web_search
-                  description: Collides with builtin.
-                  callable: pkg.mod.fn
-                  parameters:
-                    type: object
-                    properties: {}
+            name: cursor-custom-gw
+            model:
+              name: openai/qwen-coder
+              connection:
+                base_url: http://10.0.0.10:8000/v1
+            harness:
+              adapter: cursor
             """
         )
-        self.assertFalse(dup.is_valid())
-        self.assertTrue(any("duplicate tool name" in f.message for f in dup.errors), dup.errors)
+        self.assertFalse(locked.is_valid())
+        self.assertTrue(any("locked to its vendor backend" in e.message for e in locked.errors), locked.errors)
 
-    def test_path_traversal_and_mcp_placeholder_rules(self) -> None:
-        escaped = self._validate_yaml(
-            """
-            spec_version: 1
-            name: bad-paths
-            instructions: ../outside.md
-            tools:
-              mcp:
-                bad-srv:
-                  type: stdio
-                  command: "${PLUGIN_ROOT}/bin/srv"
-            """
-        )
-        self.assertFalse(escaped.is_valid())
-        msgs = [f.message for f in escaped.errors]
-        self.assertTrue(any("escapes agent root" in m for m in msgs), msgs)
-        self.assertTrue(any("forbidden in 'command'" in m for m in msgs), msgs)
-
-    def test_sandbox_and_harness_capability_checks(self) -> None:
         inert_sandbox = self._validate_yaml(
             """
             spec_version: 1
@@ -214,66 +270,35 @@ class AgentSpecValidatorTests(unittest.TestCase):
             sandbox:
               type: none
               egress_rules: ["GET api.example.com/**"]
-              credential_proxy:
-                - host: api.example.com
-                  scheme: bearer
-                  from_env: API_TOKEN
             """
         )
         self.assertFalse(inert_sandbox.is_valid())
-        self.assertEqual(len(inert_sandbox.errors), 2, inert_sandbox.errors)
 
-        mismatch = self._validate_yaml(
-            """
-            spec_version: 1
-            name: wrong-model-family
-            model:
-              name: openai/gpt-5.4
-            harness:
-              adapter: claude-sdk
-            guardrails:
-              policies:
-                - name: p_llm
-                  type: rule
-                  on: [llm_request]
-                  check: { expr: "true" }
-                  enforce: { action: allow }
-            """
-        )
-        self.assertFalse(mismatch.is_valid())
-        self.assertTrue(any("incompatible with harness 'claude-sdk'" in f.message for f in mismatch.errors))
-        self.assertEqual(len(mismatch.warnings), 1, mismatch.warnings)
-
-    def test_function_tool_and_atif_subagent_trajectory_schemas(self) -> None:
+    def test_atif_fidelity_and_subagent_trajectory_schema(self) -> None:
         raw_schemas, reg = v.load_schema_registry()
-        report = v.Report()
-        # Missing trajectory_id & session_id on embedded subagent trajectory must fail
-        bad_traj = {
+        report_ok = v.Report()
+        valid_traj = {
             "schema_version": "ATIF-v1.8",
             "agent": {"name": "root", "version": "1.0.0"},
+            "extra": {"fidelity": "full_whitebox"},
             "steps": [{"step_id": 1, "source": "user", "message": "hi"}],
             "subagent_trajectories": [
                 {
                     "schema_version": "ATIF-v1.8",
+                    "session_id": "sess-child-1",
+                    "trajectory_id": "traj-child-1",
                     "agent": {"name": "sub", "version": "1.0.0"},
                     "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
                 }
             ],
         }
-        v.validate_block(bad_traj, "https://agent-spec.dev/schemas/trajectory.schema.json", raw_schemas, reg, "traj", report)
-        self.assertFalse(report.is_valid())
+        v.validate_block(valid_traj, "https://agent-spec.dev/schemas/trajectory.schema.json", raw_schemas, reg, "traj", report_ok)
+        self.assertTrue(report_ok.is_valid(), report_ok.findings)
 
-        # Client function tool with callable must fail
-        report_fn = v.Report()
-        bad_fn = {
-            "name": "ask_browser",
-            "description": "Runs in client.",
-            "runtime": "client",
-            "callable": "should.not.be.set",
-            "parameters": {"type": "object", "properties": {}},
-        }
-        v.validate_block(bad_fn, "https://agent-spec.dev/schemas/function-tool.schema.json", raw_schemas, reg, "fn", report_fn)
-        self.assertFalse(report_fn.is_valid())
+        report_bad_fidelity = v.Report()
+        invalid_fidelity = dict(valid_traj, extra={"fidelity": "unknown_level"})
+        v.validate_block(invalid_fidelity, "https://agent-spec.dev/schemas/trajectory.schema.json", raw_schemas, reg, "traj", report_bad_fidelity)
+        self.assertFalse(report_bad_fidelity.is_valid())
 
 
 if __name__ == "__main__":

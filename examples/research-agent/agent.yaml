@@ -1,50 +1,59 @@
 spec_version: 1
 name: research-agent
-description: Researches a topic across the web and arxiv, then synthesizes cited findings.
+description: Researches a topic across the web, internal corpus, and arxiv, then synthesizes cited findings.
 version: 1.0.0
 
 plugin:
   $schema: https://agent-plugins.org/schemas/1.1.0/plugin.schema.json
   name: research-agent
   version: 1.0.0
-  description: Composable research agent plugin.
+  description: Composable multi-harness research agent plugin.
   license: Apache-2.0
 
 model:
   name: anthropic/claude-sonnet-4-20250514
   reasoning_effort: high
   max_completion_tokens: 4096
+  modalities:
+    input: [text, file]
+    output: [text]
   auth:
     type: api_key
     api_key: ${ANTHROPIC_API_KEY}
 
+models:
+  judge:
+    name: openai/gpt-5.4-mini
+
 harness:
-  adapter: omnigent
+  adapter: claude-sdk
+  hermetic: true
   timeout: 3600
   max_iterations: 100
   retry:
     max_retries: 7
     backoff_base_s: 2.0
     backoff_max_s: 60.0
-
-instructions: AGENTS.md
-
-interaction:
-  conversational: true
-  modalities:
-    input: [text, file]
-    output: [text]
-
-context:
   compaction:
     trigger_threshold: 0.8
     recent_window: 5
-  memory:
-    notes:
-      scope: per_session
+
+instructions: AGENTS.md
 
 skills:
   - skills/deep-search
+
+mcp:
+  citation-service:
+    type: stdio
+    command: ./bin/citation-mcp
+    args: ["--data", "${PLUGIN_DATA}/citations"]
+    env:
+      API_KEY: ${CITATION_API_KEY}
+    cwd: ${PLUGIN_ROOT}
+    extensions:
+      dev.agent-spec:
+        allowed_tools: [lookup_doi, format_bibtex]
 
 tools:
   builtins:
@@ -61,34 +70,44 @@ tools:
           query: { type: string }
           max_results: { type: integer }
         required: [query]
-  mcp:
-    citation-service:
-      type: stdio
-      command: ./bin/citation-mcp
-      args: ["--data", "${PLUGIN_DATA}/citations"]
-      env:
-        API_KEY: ${CITATION_API_KEY}
-      cwd: ${PLUGIN_ROOT}
-      extensions:
-        dev.agent-spec:
-          allowed_tools: [lookup_doi, format_bibtex]
   agents:
     - name: synthesizer
       mode: sync
+      isolation: readonly
 
 agents:
   - spec_version: 1
     name: synthesizer
-    description: Synthesizes cited sources into a structured brief.
+    description: Synthesizes cited sources into a structured brief on a distinct vendor model.
     model:
       name: openai/gpt-5.4
     harness:
       adapter: agents-sdk
+      hermetic: true
     instructions: |
-      You are a synthesis agent. Given sources, produce a cited brief.
+      You are a synthesis agent. Given cited sources, produce an accurate structured brief.
+
+memory:
+  provider: mem0
+  mount: hybrid
+  scopes: [per_session, per_user]
+  write_policy: auto_extract
+  top_k: 5
+
+rag:
+  provider: hybrid
+  mount: agentic
+  sources:
+    - name: internal-papers
+      index: kb://research/papers-v2
+      description: Curated internal technical reports and whitepapers.
+  reranker: bge-reranker-v2-m3
+  acl_passthrough: true
+  top_k: 8
 
 guardrails:
   ask_timeout: 86400
+  mcp_enforcement: auto
   labels:
     integrity:
       initial: "0"
@@ -128,5 +147,20 @@ trajectory:
   redact: ["sk-[A-Za-z0-9]+"]
   sink: jsonl.zstd
 
-params:
-  min_sources: 3
+eval:
+  dataset: evals/cases.jsonl
+  isolation: cow_sandbox
+  matrix:
+    harnesses: [claude-sdk, omnigent, pi]
+  evaluators:
+    - name: citation_groundedness
+      type: rag_groundedness
+      model: judge
+      min_score: 0.85
+    - name: used_search_before_synthesis
+      type: trajectory_match
+      config:
+        required_tool_order: [arxiv_search, synthesizer]
+  gates:
+    min_pass_rate: 0.9
+    max_cost_usd: 1.50

@@ -33,7 +33,16 @@
     "notes": { "type": ["string", "null"] },
     "final_metrics": { "$ref": "#/$defs/FinalMetrics" },
     "continued_trajectory_ref": { "type": ["string", "null"] },
-    "extra": { "type": "object" },
+    "extra": {
+      "type": "object",
+      "description": "Extension metadata. `extra.fidelity` (`full_whitebox` | `bridged_events` | `tui_observed`) records trace completeness so SFT/RL pipelines exclude lossy black-box traces.",
+      "properties": {
+        "fidelity": {
+          "enum": ["full_whitebox", "bridged_events", "tui_observed"]
+        }
+      },
+      "additionalProperties": true
+    },
     "subagent_trajectories": {
       "type": "array",
       "description": "Embedded subagent trajectories (ATIF v1.7+), each requiring trajectory_id and session_id.",

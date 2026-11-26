@@ -1,0 +1,2 @@
+{"id": "case-01", "input": "Compare speculative decoding and Medusa heads for LLM serving.", "expected_topics": ["draft model", "tree attention", "acceptance rate"]}
+{"id": "case-02", "input": "Summarize runtime enforcement approaches for tool-using LLM agents.", "expected_topics": ["trigger", "predicate", "enforcement"]}
