@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/mcp.schema.json",
+  "title": "MCP Configuration Block (Agent Plugins 1.1.0 mcp.json)",
+  "description": "Conforms to the Agent Plugins 1.1.0 mcp.json format (https://agentplugins/agent-plugins-spec\nspec §7.2), which wraps the Model Context Protocol server config. NOT a bare list — it is an\nobject with required $schema + mcpServers. Each server is a closed variant selected by `type`:\nstdio | streamable-http | sse. Plugin-relative paths must begin with ./ and stay within the plugin\nroot. ${PLUGIN_ROOT} and ${PLUGIN_DATA} expansion applies to args/env/cwd (NOT command, url,\nor header names/values). Secrets MUST NOT be embedded in headers.\n\nSource: spec/1.1.0.md §7.2 (authoritative); schemas/1.1.0/mcp.schema.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "mcpServers"],
+  "properties": {
+    "$schema": { "const": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json" },
+    "mcpServers": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/server" }
+    }
+  },
+  "$defs": {
+    "server": {
+      "oneOf": [
+        { "$ref": "#/$defs/stdioServer" },
+        { "$ref": "#/$defs/streamableHttpServer" },
+        { "$ref": "#/$defs/sseServer" }
+      ]
+    },
+    "stdioServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "command"],
+      "properties": {
+        "type": { "const": "stdio" },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Single executable token — bare name or ./-relative path. No placeholder expansion."
+        },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "env": {
+          "type": "object",
+          "propertyNames": { "not": { "enum": ["PLUGIN_ROOT", "PLUGIN_DATA"] } },
+          "additionalProperties": { "type": "string" }
+        },
+        "cwd": {
+          "type": "string",
+          "anyOf": [
+            { "pattern": "^\\./" },
+            { "const": "${PLUGIN_ROOT}" },
+            { "pattern": "^\\$\\{PLUGIN_ROOT\\}/" },
+            { "const": "${PLUGIN_DATA}" },
+            { "pattern": "^\\$\\{PLUGIN_DATA\\}/" }
+          ]
+        },
+        "extensions": {
+          "type": "object",
+          "description": "Reverse-domain extension map. `extensions['dev.agent-spec']` supports optional `allowed_tools` (string[]) and `timeout` (integer seconds).",
+          "additionalProperties": { "type": "object" }
+        }
+      }
+    },
+    "streamableHttpServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "url"],
+      "properties": {
+        "type": { "const": "streamable-http" },
+        "url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "description": "Absolute HTTP(S) URL. No userinfo, no fragment. Non-loopback MUST be HTTPS."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Fixed HTTP headers. MUST NOT embed secrets. No placeholder expansion."
+        },
+        "extensions": {
+          "type": "object",
+          "description": "Reverse-domain extension map. `extensions['dev.agent-spec']` supports optional `allowed_tools` (string[]) and `timeout` (integer seconds).",
+          "additionalProperties": { "type": "object" }
+        }
+      }
+    },
+    "sseServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "url"],
+      "properties": {
+        "type": { "const": "sse", "description": "Deprecated HTTP+SSE transport (MCP 2024-11-05)." },
+        "url": { "type": "string", "pattern": "^https?://" },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "extensions": {
+          "type": "object",
+          "description": "Reverse-domain extension map. `extensions['dev.agent-spec']` supports optional `allowed_tools` (string[]) and `timeout` (integer seconds).",
+          "additionalProperties": { "type": "object" }
+        }
+      }
+    }
+  }
+}

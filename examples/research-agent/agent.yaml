@@ -1,0 +1,132 @@
+spec_version: 1
+name: research-agent
+description: Researches a topic across the web and arxiv, then synthesizes cited findings.
+version: 1.0.0
+
+plugin:
+  $schema: https://agent-plugins.org/schemas/1.1.0/plugin.schema.json
+  name: research-agent
+  version: 1.0.0
+  description: Composable research agent plugin.
+  license: Apache-2.0
+
+model:
+  name: anthropic/claude-sonnet-4-20250514
+  reasoning_effort: high
+  max_completion_tokens: 4096
+  auth:
+    type: api_key
+    api_key: ${ANTHROPIC_API_KEY}
+
+harness:
+  adapter: omnigent
+  timeout: 3600
+  max_iterations: 100
+  retry:
+    max_retries: 7
+    backoff_base_s: 2.0
+    backoff_max_s: 60.0
+
+instructions: AGENTS.md
+
+interaction:
+  conversational: true
+  modalities:
+    input: [text, file]
+    output: [text]
+
+context:
+  compaction:
+    trigger_threshold: 0.8
+    recent_window: 5
+  memory:
+    notes:
+      scope: per_session
+
+skills:
+  - skills/deep-search
+
+tools:
+  builtins:
+    - web_search
+    - web_fetch
+  functions:
+    - name: arxiv_search
+      description: Search arxiv for academic papers matching a query.
+      runtime: server
+      callable: mytools.arxiv.search
+      parameters:
+        type: object
+        properties:
+          query: { type: string }
+          max_results: { type: integer }
+        required: [query]
+  mcp:
+    citation-service:
+      type: stdio
+      command: ./bin/citation-mcp
+      args: ["--data", "${PLUGIN_DATA}/citations"]
+      env:
+        API_KEY: ${CITATION_API_KEY}
+      cwd: ${PLUGIN_ROOT}
+      extensions:
+        dev.agent-spec:
+          allowed_tools: [lookup_doi, format_bibtex]
+  agents:
+    - name: synthesizer
+      mode: sync
+
+agents:
+  - spec_version: 1
+    name: synthesizer
+    description: Synthesizes cited sources into a structured brief.
+    model:
+      name: openai/gpt-5.4
+    harness:
+      adapter: agents-sdk
+    instructions: |
+      You are a synthesis agent. Given sources, produce a cited brief.
+
+guardrails:
+  ask_timeout: 86400
+  labels:
+    integrity:
+      initial: "0"
+      values: ["0", "1"]
+  policies:
+    - name: bound_arxiv_batch_size
+      type: rule
+      on: ["tool_call:arxiv_search"]
+      check:
+        lang: cel
+        expr: "has(args.max_results) && args.max_results > 25"
+      enforce:
+        action: redirect
+        params:
+          max_results: 25
+        reason: Cap single arxiv query batch size to 25 papers.
+    - name: cap_arxiv_calls
+      type: function
+      on: ["tool_call:arxiv_search"]
+      function:
+        path: myorg.policies.rate_limit
+        arguments:
+          limit: 10
+      set_labels: [integrity]
+
+sandbox:
+  type: linux_bwrap
+  write_paths: ["."]
+  egress_rules:
+    - "GET export.arxiv.org/**"
+    - "POST api.anthropic.com/**"
+
+trajectory:
+  format: ATIF
+  schema_version: ATIF-v1.8
+  record: [steps, tool_calls, observations, metrics, reasoning_content, subagent_trajectories]
+  redact: ["sk-[A-Za-z0-9]+"]
+  sink: jsonl.zstd
+
+params:
+  min_sources: 3
