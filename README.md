@@ -1,51 +1,66 @@
-# agent-spec — Composable Open Agent Specification
+# Agent Spec — create and configure Agents with YAML
 
-A harness-agnostic specification for assembling, generating, running, and evaluating AI agents. It reduces **$M$ capability ecosystems $\times$ $N$ execution harnesses** to **$M + N$** by lowering every pluggable block onto five universal physical seams (Turn Envelope, MCP Bus, Workspace Staging, Lifecycle Hooks, and OS Sandbox + L7 Proxy).
+This repository defines the YAML contract a platform uses to create, configure,
+validate, package, and eventually run Agents. **It currently implements schemas,
+offline validation, normalization, and conservative migration, not an Agent
+runtime, plugin marketplace, policy engine, or deployment service.**
 
-```text
-agent-spec/
-├── SPEC.md                          # Normative specification & physical-seam contracts
-├── IMPLEMENTATION.md                # Architecture, class model, execution flows & engineering guards
-├── schema/                          # Draft 2020-12 JSON Schemas (conformance source of truth)
-│   ├── agent-spec.schema.json       # Top-level composable spec (model, harness, workflow, memory, rag, guardrails, eval)
-│   ├── plugin.schema.json           # plugin    -> Agent Plugins Specification 1.1.0 (plugin.json)
-│   ├── skill.schema.json            # skills    -> Agent Skills open standard (SKILL.md + /commands)
-│   ├── mcp.schema.json              # mcp       -> Agent Plugins 1.1.0 mcp.json (Tools, Resources, Prompts)
-│   ├── function-tool.schema.json    # tools     -> OpenAI function-calling JSON Schema
-│   └── trajectory.schema.json       # trajectory-> ATIF v1.8 (+ trace fidelity grading)
-├── validator/
-│   └── agent_spec_validator.py      # YAML 1.2 + 3-pass validator CLI (schema, compile, capability)
-├── tests/
-│   └── test_validator.py            # Automated positive & negative conformance suite
-└── examples/research-agent/         # Reference multi-harness bundle exercising every pluggable slot
-    ├── agent.yaml
-    ├── AGENTS.md
-    ├── plugin.json
-    ├── skills/deep-search/SKILL.md
-    └── evals/cases.jsonl
-```
-
-## First-Class Pluggable Slots ($M + N$)
-
-| Slot | Pluggable Ecosystem / Standard | Lowering Seam Across Harnesses |
-|---|---|---|
-| `uses` / `plugin` | Agent Plugins Specification 1.1.0 (`plugin.json`) | Compile-time merge / static bundle export |
-| `model` / `models` | LiteLLM (`provider/model` + modalities) | Gateway routing + wire-protocol shim |
-| `harness` | `omnigent`, `claude-sdk`, `codex`, `pi`, `acp:*`, `*-native` | `Executor` SPI + hermetic host isolation |
-| `workflow` | Cross-harness DAG (`sequential`, `fanout`, `router`, `loop`) | `WorkflowRuntime` + worktree isolation + structured handoff |
-| `skills` | Agent Skills (`SKILL.md` + `/slash` commands) | Workspace staging (`--plugin-dir` / `--skill` / MCP) |
-| `mcp` | Model Context Protocol (`mcp.json`) | Native mount + automatic transparent MCP proxy for guardrails |
-| `tools` + `agents` | OpenAI Function-Calling + isolated sub-agents | `HarnessBridge` Reverse MCP Server |
-| `memory` | `mem0`, `reme`, `atommem`, `zep`, `pgvector`, `file` | Turn Envelope (`<untrusted_memory>`) + Reverse MCP tools |
-| `rag` | `hybrid`, `codegraph`, `llamaindex`, `ragflow`, `dify`, `nim` | Turn Envelope (`<untrusted_knowledge>`) + RBAC-aware MCP tools |
-| `guardrails` | ICSE 2026 AgentSpec (`rule` CEL / `function` / `prompt`) | `Pre/PostToolUse` Hook IPC + MCP Gateway interception |
-| `sandbox` | `linux_bwrap`, `darwin_seatbelt`, `container` | Process wrapper + L7 `egress_rules` & `credential_proxy` |
-| `trajectory` + `eval` | Harbor ATIF v1.8 + `trajectory_match` / `rag_groundedness` / `llm_rubric` | Fidelity-graded ATIF ledger -> Cross-harness benchmark matrix |
-
-## Validate & Run Tests
+The current format is **`spec_version: 2`**. Version 1 remains available through
+an isolated compatibility validator and frozen schemas. See [MIGRATION.md](MIGRATION.md).
 
 ```bash
-pip install pyyaml jsonschema referencing
+python -m pip install -r requirements.txt
 python validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
 python -m unittest discover -s tests -v
 ```
+
+The example uses explicitly named **offline reference descriptors**. No model,
+network service, hook, sandbox, or scorer is executed by these commands. Real
+deployments supply trusted implementation descriptors:
+
+```bash
+python validator/agent_spec_validator.py agent.yaml --capabilities /trusted/catalog.json --strict
+python validator/agent_spec_validator.py agent.yaml --normalized-output agent.normalized.yaml
+```
+
+Unknown implementations produce `unverified` warnings and fail `--strict`.
+Successful validation never certifies deployment authorization, signature trust,
+resource enforcement, or an adapter's actual availability. The catalog is never
+implicitly read from an untrusted Agent bundle.
+
+| Top-level fields | Responsibility |
+|---|---|
+| `spec_version`, `name`, `version`, `description` | Identity and specification version |
+| `models`, `model` | Model definitions; selection, routing, and request overrides |
+| `harness`, `runtime` | Execution kernel; lifecycle hooks and whole-run limits |
+| `instructions`, `skills`, `tools`, `mcp`, `agents` | Instructions, skills, tool bindings, protocol services, subagents |
+| `memory`, `rag`, `context` | Memory operations, knowledge access, context assembly and budgets |
+| `guardrails`, `sandbox`, `access` | Runtime policy, isolation requirements, Agent-local access rules |
+| `telemetry` | Traces, metrics, logs, ATIF trajectories, additional audit requirements |
+| `eval` | Offline evaluation, quality/cost gates, paired variant experiments |
+| `uses`, `plugin` | Versioned imports and explicit capability exports |
+| `workflow` | Optional reserved graph definition; execution remains deferred |
+
+Only `spec_version` and `name` are required. Absence does not have one universal
+meaning: optional capabilities are not enabled, while platform execution,
+authorization and mandatory auditing retain their platform baselines. The
+[specification](SPEC.md) defines these boundaries and all cross-block rules.
+
+```text
+schema/                     Current modular JSON Schemas
+schema/v1/                  Frozen version-1 schemas, loaded in isolation
+validator/agent_spec_validator.py  CLI and compatibility entry point
+validator/v2_validator.py    Structural, semantic and capability checks
+validator/capabilities.py    Offline reference descriptors
+validator/migrate_spec.py    Conservative, non-overwriting migration CLI
+tests/                      v1 compatibility and v2 cross-contract regression tests
+examples/research-agent/     Complete offline v2 reference bundle
+SPEC.md                     Normative v2 contracts
+IMPLEMENTATION.md           Implemented boundaries and proposed runtime interfaces
+MIGRATION.md                Breaking changes and conversion decisions
+```
+
+`plugin.exports` selects already-declared components for distribution. `uses`
+imports versioned packages. They do not automatically publish, execute, or grant
+permissions. Claude Code / DeepSeek output formats belong to future exporters;
+the platform's authoring schema is not bound to a third-party plugin manifest.

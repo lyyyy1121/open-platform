@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/common.schema.json",
+  "$defs": {
+    "Duration": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\d+(?:\\.\\d+)?(?:ms|s|m|h|d)$"
+    },
+    "Budget": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?:100|[0-9]{1,2}(?:\\.\\d+)?)%$"
+        }
+      ]
+    },
+    "Identifier": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "Retry": {
+      "type": "object",
+      "properties": {
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2
+        },
+        "timeout": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+          "default": "30s"
+        },
+        "backoff": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+          "default": "1s"
+        },
+        "max_backoff": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+          "default": "30s"
+        },
+        "jitter": {
+          "type": "boolean",
+          "default": true
+        },
+        "respect_retry_after": {
+          "type": "boolean",
+          "const": true,
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Signature": {
+      "type": "object",
+      "properties": {
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "bundle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signer": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "digest",
+        "bundle",
+        "signer"
+      ]
+    },
+    "Event": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(session\\.(start|end|error)|turn\\.(start|end)|user\\.prompt|model\\.(pre|post)|tool\\.(pre|post)(:[a-zA-Z0-9_./-]+)?)$"
+    }
+  }
+}

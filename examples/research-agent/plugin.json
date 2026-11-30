@@ -1,7 +1,0 @@
-{
-  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
-  "name": "research-agent",
-  "version": "1.0.0",
-  "description": "Composable research agent plugin.",
-  "license": "Apache-2.0"
-}

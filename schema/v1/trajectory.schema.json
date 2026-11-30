@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/trajectory.schema.json",
+  "title": "Trajectory Block (ATIF — Agent Trajectory Interchange Format)",
+  "description": "Conforms to ATIF v1.8 (Agent Trajectory Interchange Format), maintained by the Harbor\nframework (harbor-framework/harbor rfcs/0001-trajectory-format.md), NVIDIA-contributed.\nA trajectory is an ordered list of steps produced by an agent run, for replay, debugging,\nSFT and RL. In the composable spec the `trajectory:` block declares *emission policy*\n(how/what the harness records), not the trajectory itself. Each emitted trajectory document\nMUST validate against the ATIF Trajectory shape below.\n\nSource: https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "agent", "steps"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["ATIF-v1.5", "ATIF-v1.6", "ATIF-v1.7", "ATIF-v1.8"],
+      "description": "ATIF schema version string."
+    },
+    "session_id": { "type": "string", "description": "Run-scoped session id (optional on root, required on embedded subagents)." },
+    "trajectory_id": { "type": "string", "description": "Document-unique trajectory id; required on embedded subagent trajectories." },
+    "agent": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": true,
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "model_name": { "type": "string" },
+        "tool_definitions": { "type": "array", "description": "OpenAI function-calling schema, v1.5+." }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Step" },
+      "description": "Ordered execution steps; step_id is a monotonic int from 1."
+    },
+    "notes": { "type": ["string", "null"] },
+    "final_metrics": { "$ref": "#/$defs/FinalMetrics" },
+    "continued_trajectory_ref": { "type": ["string", "null"] },
+    "extra": {
+      "type": "object",
+      "description": "Extension metadata. `extra.fidelity` (`full_whitebox` | `bridged_events` | `tui_observed`) records trace completeness so SFT/RL pipelines exclude lossy black-box traces.",
+      "properties": {
+        "fidelity": {
+          "enum": ["full_whitebox", "bridged_events", "tui_observed"]
+        }
+      },
+      "additionalProperties": true
+    },
+    "subagent_trajectories": {
+      "type": "array",
+      "description": "Embedded subagent trajectories (ATIF v1.7+), each requiring trajectory_id and session_id.",
+      "items": {
+        "allOf": [
+          { "$ref": "#" },
+          { "required": ["trajectory_id", "session_id"] }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "ContentPart": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["text", "image", "audio"] },
+        "text": { "type": "string" },
+        "image": { "type": "object", "properties": { "media_type": { "type": "string" }, "path": { "type": "string" } } },
+        "audio": { "type": "object", "properties": { "media_type": { "type": "string" }, "path": { "type": "string" }, "duration_sec": { "type": "number" } } }
+      }
+    },
+    "ToolCall": {
+      "type": "object",
+      "required": ["tool_call_id", "function_name", "arguments"],
+      "additionalProperties": true,
+      "properties": {
+        "tool_call_id": { "type": "string" },
+        "function_name": { "type": "string" },
+        "arguments": { "type": "object", "description": "JSON object of arguments." }
+      }
+    },
+    "Observation": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "source_call_id": { "type": "string", "description": "Correlates to a ToolCall.tool_call_id." },
+              "content": { "oneOf": [ { "type": "string" }, { "type": "array", "items": { "$ref": "#/$defs/ContentPart" } } ] },
+              "subagent_trajectory_ref": { "type": "array" }
+            }
+          }
+        }
+      }
+    },
+    "Metrics": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "prompt_tokens": { "type": "integer" },
+        "completion_tokens": { "type": "integer" },
+        "cached_tokens": { "type": "integer" },
+        "cost_usd": { "type": "number" },
+        "logprobs": { "type": "array" }
+      }
+    },
+    "FinalMetrics": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "total_prompt_tokens": { "type": "integer" },
+        "total_completion_tokens": { "type": "integer" },
+        "total_cached_tokens": { "type": "integer" },
+        "total_cost_usd": { "type": "number" },
+        "total_steps": { "type": "integer" }
+      }
+    },
+    "Step": {
+      "type": "object",
+      "required": ["step_id", "source"],
+      "additionalProperties": true,
+      "properties": {
+        "step_id": { "type": "integer", "minimum": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "source": { "enum": ["system", "user", "agent"] },
+        "model_name": { "type": "string" },
+        "reasoning_effort": { "type": "string" },
+        "message": { "oneOf": [ { "type": "string" }, { "type": "array", "items": { "$ref": "#/$defs/ContentPart" } } ] },
+        "reasoning_content": { "type": "string" },
+        "tool_calls": { "type": "array", "items": { "$ref": "#/$defs/ToolCall" } },
+        "observation": { "$ref": "#/$defs/Observation" },
+        "metrics": { "$ref": "#/$defs/Metrics" },
+        "llm_call_count": { "type": "integer", "minimum": 0, "description": "v1.7; 0 = deterministic/non-LLM dispatch." },
+        "is_copied_context": { "type": "boolean", "description": "SFT pipelines must filter these out." },
+        "extra": { "type": "object" }
+      }
+    }
+  }
+}

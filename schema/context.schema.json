@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/context.schema.json",
+  "type": "object",
+  "properties": {
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "priority": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ref"
+        ]
+      }
+    },
+    "max_sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential"
+      ],
+      "default": "internal"
+    },
+    "unknown_sensitivity": {
+      "enum": [
+        "exclude",
+        "fail"
+      ],
+      "default": "exclude"
+    },
+    "assembly": {
+      "type": "object",
+      "properties": {
+        "budget": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Budget"
+        },
+        "safety_margin": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 256
+        },
+        "reserve_for_conversation": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Budget",
+          "default": "25%"
+        },
+        "quotas": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Budget"
+          }
+        },
+        "history": {
+          "type": "object",
+          "properties": {
+            "max_turns": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "summarize_beyond": {
+              "enum": [
+                "summarize",
+                "drop"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "dedupe": {
+          "type": "object",
+          "properties": {
+            "strategy": {
+              "enum": [
+                "exact",
+                "semantic"
+              ],
+              "default": "exact"
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threshold": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "scope": {
+              "enum": [
+                "within_source",
+                "cross_source"
+              ],
+              "default": "within_source"
+            }
+          },
+          "additionalProperties": false
+        },
+        "conflict": {
+          "type": "object",
+          "properties": {
+            "strategy": {
+              "enum": [
+                "mark",
+                "newest",
+                "source_priority"
+              ],
+              "default": "mark"
+            }
+          },
+          "additionalProperties": false
+        },
+        "on_overflow": {
+          "enum": [
+            "compress",
+            "drop",
+            "fail"
+          ],
+          "default": "fail"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "budget"
+      ]
+    },
+    "compression": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "strategy": {
+          "enum": [
+            "truncate",
+            "summary",
+            "hybrid",
+            "algorithmic"
+          ]
+        },
+        "config": {
+          "type": "object"
+        },
+        "timeout": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+          "default": "5s"
+        },
+        "on_failure": {
+          "enum": [
+            "fallback_truncate",
+            "return_original",
+            "fail"
+          ],
+          "default": "fail"
+        },
+        "protected_spans": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "tool_call_and_result",
+              "error",
+              "citation",
+              "system"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "tool_call_and_result",
+            "error",
+            "citation",
+            "system"
+          ]
+        },
+        "trim": {
+          "type": "object",
+          "properties": {
+            "actions": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "drop_oldest_history",
+                  "drop_by_priority",
+                  "head_tail_keep"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "head_tail": {
+              "type": "object",
+              "properties": {
+                "head": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tail": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "head",
+                "tail"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "strategy"
+      ]
+    },
+    "entry_compaction": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "apply_to": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "tool_result"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "preserve": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "error",
+              "citation"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "error",
+            "citation"
+          ]
+        },
+        "timeout": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+          "default": "500ms"
+        },
+        "on_failure": {
+          "enum": [
+            "passthrough",
+            "truncate",
+            "fail"
+          ],
+          "default": "fail"
+        },
+        "config": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "apply_to"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "assembly"
+  ]
+}

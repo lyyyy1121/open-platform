@@ -1,132 +1,348 @@
-# Composable Agent Spec (`agent.yaml`)
+# Agent Spec v2
 
-An **agent** is assembled from independently-validatable, pluggable capability blocks — reducing **$M$ capability ecosystems $\times$ $N$ execution harnesses** to **$M + N$**.
+An `agent.yaml` describes an Agent that the platform can create and run. The
+authoring format separates component definitions, runtime requirements, and
+platform-owned authority. This document specifies execution contracts; the
+repository currently implements their **static** validation only.
 
-Every top-level block in `agent.yaml` satisfies two strict criteria:
-1. **Ecosystem Independence**: It represents an independent external ecosystem (or cross-harness coordination concern) rather than an internal knob of a single vendor harness.
-2. **Physical Seam Compilability**: Without patching closed-source harness binaries, it compiles deterministically onto one or more of the **Five Physical Seams** every harness exposes: **(1) Turn Envelope**, **(2) MCP Protocol Bus**, **(3) Workspace Staging**, **(4) Tool Lifecycle Hook IPC**, and **(5) OS Process Sandbox & L7 Egress Proxy**.
+## 1. Version, defaults and ownership
 
-The Draft 2020-12 JSON Schemas in `schema/` and the three-pass compiler check in `validator/agent_spec_validator.py` are the authoritative conformance source of truth.
+`spec_version: 2` and `name` are required. Other top-level fields are optional.
+Names use snake_case; durations are positive strings such as `500ms`, `5s`, `4h`,
+`30d`. Token counts are positive integers; percentages are strings such as `80%`.
+No implicit conversion from milliseconds stored as an integer is performed.
 
----
+| Block omitted | Meaning |
+|---|---|
+| `skills`, `tools`, `mcp`, `agents`, `memory`, `rag`, `uses` | No capability is added by this document |
+| `model`, `harness` | Binding may be supplied by the platform; execution still requires resolution |
+| `runtime`, `context`, `telemetry`, `sandbox` | No Agent-specific override; platform baselines remain in force |
+| `guardrails`, `access` | No additional Agent policy; mandatory tenant policies still apply |
+| `plugin`, `eval`, `workflow` | No export declaration, evaluation, or graph request |
 
-## 1. Standards & Ecosystem Alignment
+JSON Schema defaults are annotations. The validator materializes them only in
+present blocks, with explicit nested defaults for routing, memory and context.
+Normalization is idempotent and never writes to the source. Optional capability
+absence must not disable tenant authorization, sandbox requirements or auditing.
 
-| Block | Pluggable Ecosystem / Standard | Authority / Reference |
-|---|---|---|
-| `uses` / `plugin` | **Agent Plugins Specification 1.1.0** (`plugin.json`) | `agentplugins/agent-plugins-spec` |
-| `model` / `models` | **LiteLLM** model routing & multi-modal contract | LiteLLM / vLLM / SGLang / Gateways |
-| `harness` | **Execution Kernel SPI** (SDK, CLI, ACP, Native TUI) | Omnigent / Claude SDK / Codex / Pi / ACP |
-| `workflow` | **Cross-Harness Control-Plane Graph** | NeMo `_type` / LangGraph / Visual Canvas DAG |
-| `skills` | **Agent Skills** (`SKILL.md` + `/slash` commands) | `agentskills.io` |
-| `mcp` | **Model Context Protocol** (`mcp.json`: Tools, Resources, Prompts) | Agent Plugins 1.1.0 §7.2 + MCP |
-| `tools` | **OpenAI Function-Calling** + isolated sub-agent delegation | OpenAI Tools JSON Schema |
-| `memory` | **Episodic / Semantic / Procedural Memory** | Mem0 / ReMe / AtomMem / Zep / pgvector |
-| `rag` | **Enterprise Knowledge Retrieval & Reranking** | Hybrid / CodeGraph / LlamaIndex / RagFlow / NeMo |
-| `guardrails` | **AgentSpec Runtime Enforcement** (`trigger -> CEL -> enforce`) | ICSE 2026 (`arXiv:2503.18666`) + CEL |
-| `sandbox` | **OS/Container Isolation & Secretless L7 Proxy** | `bwrap` / Seatbelt / Containers / MITM Proxy |
-| `trajectory` | **ATIF v1.8** with trace-fidelity grading | Harbor RFC 0001 (`ATIF-v1.8`) |
-| `eval` | **ATIF-Driven Evaluation & Cross-Harness Matrix** | Ragas / Harbor / NeMo Evaluator |
+Tenant identities/role bindings, authorization backends, mandatory audit stores,
+deployment placement, schedules/event triggers and credential stores are platform
+configuration. Agent YAML expresses requirements and local restrictions. It does
+not grant itself privileges, choose its caller, or remove the platform baseline.
 
----
+`${VAR}` is expanded only at an authorized deployment boundary from an explicit
+allowlist of injected values. It must not read arbitrary host environment values.
+Secrets use logical `credential_ref` / `cred_id` bindings. Their resolution and
+authorization are platform admission checks, not schema validation.
 
-## 2. Top-Level Structure
+## 2. Models and routing
 
-```yaml
-spec_version: 1                  # required (const 1)
-name: research-agent             # required ([a-zA-Z0-9_-]+)
-version: 1.0.0                   # optional SemVer
-description: What it does.       # optional summary
+`models.<key>` defines `name`, optional `connection`, `credential_ref`, and
+`model_params`. `model.routing.primary` and every fallback reference these keys;
+there is no magic `models.default` alias. `model.model_params` overrides the
+selected model's defaults for routed Agent calls. Judges independently reference
+named model definitions.
 
-# 1. Composition In & Packaging Out (Agent Plugins 1.1.0)
-uses:          [ ... ]           # import external plugin packs into this spec
-plugin:        { ... }           # export THIS agent as a standard plugin.json bundle
+Common parameters include temperature, top_p, top_k, seed, output-token limit,
+stop strings, penalties, reasoning effort/budget, and response format. Structured
+output is `{type: json_schema, schema: {...}}`; text and JSON-object modes are
+distinct. Provider-specific options live in `provider_options` and are checked
+by the implementation's parameter schema. Unsupported parameters are errors
+against a resolved descriptor; they must never be silently discarded.
 
-# 2. Execution Control Plane (Node Kernel vs Cross-Harness Graph)
-model:         { ... }           # default LLM + input/output modalities
-models:        { ... }           # optional named model pool (router / judge / steps)
-harness:       { ... }           # node-level adapter + hermetic isolation + compaction
-workflow:      { ... }           # optional cross-agent / cross-harness orchestration DAG
+Routing tries the primary, then ordered fallbacks whose `when` includes the
+classified error: upstream_error, timeout, rate_limited, or context_overflow.
+All candidates must satisfy `capability_filter.require` and effective parameters.
+`retry.max_attempts` includes the first attempt and applies per candidate. Retry
+uses capped exponential backoff, optional jitter and Retry-After, bounded by
+`routing.total_timeout` (including waits). The next attempt must fit the remaining
+deadline; retries never restart an entire Agent or replay completed tools.
 
-# 3. Capabilities & Protocols
-instructions:  AGENTS.md         # user-authored prompt (inline text or relative .md path)
-skills:        [ ... ]           # SKILL.md directories or inline skills (unifies /commands)
-mcp:           { ... }           # first-class MCP servers (Tools + Resources + Prompts)
-tools:         { ... ]           # platform-bridged builtins, functions, and agent delegations
-agents:        [ ... ]           # isolated sub-agents (each with its own harness & model)
+After visible partial output or dispatched tool calls, v2's only routing policy
+is `on_partial_response: fail`. Queueing belongs to platform job scheduling.
+The runtime must recheck actual input/output capabilities and token budget for
+every selected candidate, including a smaller-window fallback. Context overflow
+does not justify sending the same oversized input to another unsuitable model.
 
-# 4. Stateful Memory & Knowledge Grounding
-memory:        { ... }           # pluggable memory backend (auto_inject | agentic | hybrid)
-rag:           { ... }           # pluggable retriever, reranker & RBAC passthrough
+## 3. Harness and runtime hooks
 
-# 5. Governance, Isolation & Evolution Closed-Loop
-guardrails:    { ... }           # CEL rules, callables, or LLM judges (+ MCP proxy guard)
-sandbox:       { ... }           # filesystem/network isolation + secretless credential_proxy
-trajectory:    { ... }           # ATIF v1.8 recording, redaction & fidelity tagging
-eval:          { ... }           # offline dataset, evaluators & cross-harness benchmark matrix
+`harness` chooses the execution adapter, hermetic mode, state retention behavior,
+adapter configuration and inner-loop iteration limit. It never implicitly
+inherits from a parent Agent. `runtime.limits` sets whole-run timeout, model/tool
+call counts, maximum parallel tool calls and optional cost ceiling. Platform
+limits remain upper bounds; omitted limits inherit rather than mean unlimited.
+
+Hooks are `{id, ref, subscribes?, mode?, priority?, timeout?, on_error?, config?}`.
+`ref` resolves a registered/version-locked hook (packages are imported by `uses`).
+Omitted subscriptions use the resolved package version's declared event set,
+not all events of future versions. Events use one vocabulary shared by guardrails:
+session.start/end/error, turn.start/end, user.prompt, model.pre/post, tool.pre/post.
+Tool events may be narrowed with `:tool_name`.
+
+The event envelope contains event/version, run/session/Agent identifiers, trusted
+principal context, payload, timestamp, and cancellation/deadline information.
+Observe hooks cannot modify payloads or decisions. Transform hooks return a typed
+payload patch; they cannot return an authorization grant. Transform failures are
+closed. Hooks execute by ascending priority, then declaration order. Package
+configuration and supported event/mode declarations must validate before startup.
+
+The runtime first checks the proposed action, applies permitted transforms, then
+reauthorizes/rechecks the **final** payload before any effect. A denial cannot be
+turned into a grant; denied-event observers receive a non-executable event.
+Argument changes invalidate prior approvals. Retries of side-effecting hooks
+require implementation-specific idempotency; v2 supplies no automatic hook retry.
+
+## 4. Instructions, skills, tools and subagents
+
+An instructions string is always literal text, even when ending in `.md`.
+Use `{file: AGENTS.md}` for a contained file reference. Skill directories carry
+SKILL.md; inline skills require content. Subagents use the same versioned schema
+but have isolated resource roots and no implicit tool/skill inheritance. File
+reference cycles and root escapes are rejected.
+
+Tools define input `parameters` (JSON Schema), optional `result_schema`, and one
+binding: callable, client, command, or http. The old `server` name becomes callable.
+Irrelevant binding fields are rejected. Runtime errors use the envelope in
+`schema/tool-result.schema.json`:
+
+```json
+{"ok": true, "output": {"items": []}}
 ```
 
-Only `spec_version` and `name` are required. YAML documents **must** be parsed with **YAML 1.2** boolean rules (`true`/`false` only — unquoted `on:` is always a string key).
+Failure uses `{ok:false,error:{code,message,retryable}}`. `result_schema` validates
+the successful `output`, not the envelope. Callable adapters wrap return values;
+client bindings return the normalized envelope. Command tools receive the entire
+argument object as UTF-8 JSON on stdin (`input_binding.mode: json_stdin`); args
+are static argv entries, never an interpolated shell string. Exit zero decodes
+stdout using output_binding (json by default, or text); nonzero, malformed JSON,
+timeout and result-schema violations produce typed failures. Stderr is diagnostic.
+HTTP tools declare POST/PUT/PATCH and JSON-body input. Non-success HTTP responses
+become failures. Credential injection happens through the authorized host binding.
 
----
+Automatic tool retry requires `idempotent: true`, a retryable error and a live
+deadline. Tool execution, retries, cancellation and result capture are runtime
+obligations; this repository does not invoke callables or commands.
 
-## 3. Block Specifications
+MCP remains a connection slot for tools, resources and prompts. Platform fields
+under `extensions['dev.agent-spec']` have typed allowed_tools, duration timeout
+and proxy_mode. Other vendor extension namespaces remain open. MCP, local,
+memory and RAG tools must share a collision-safe runtime identity mapping.
 
-### 3.1 `uses` & `plugin` — Ecosystem Assembly and Distribution
-- **`uses`**: Imports external plugin bundles (`"org/pack@1.2.0"` or `{ref, version, integrity, override, with}`). Singleton blocks follow *local-wins*; named collection entries fail loud on collision unless `override: true`. Scoped template inputs belong in `uses[].with` (no untyped top-level `params` bag).
-- **`plugin`**: Validates against `schema/plugin.schema.json` (Agent Plugins 1.1.0 closed manifest). Standard components emit to `skills/<name>/SKILL.md`, `mcp.json`, and `hooks.json`; extended `agent-spec` blocks (`agents`, `memory`, `rag`, `guardrails`, `workflow`, `eval`) are indexed under `extensions["dev.agent-spec"]`.
+## 5. Memory and knowledge
 
-### 3.2 `model`, `models`, `harness`, `workflow` — Orthogonal Control Plane
-- **`model` & `models`**: `ModelSpec` declares `name` (LiteLLM `provider/model`), `modalities` (`input` / `output`), `context_window`, `reasoning_effort`, `max_completion_tokens`, `connection`, `auth` (`api_key | provider | cli_login | oauth | databricks`), and `fallback_models`. `"default"` aliases top-level `model`.
-- **`harness` (Node-Level Kernel)**:
-  - `adapter`: `omnigent`, `claude-sdk`, `agents-sdk`, `codex`, `cursor`, `antigravity`, `copilot`, `pi`, `<vendor>-native`, `acp:<slug>`, or `custom:<dotted>`.
-  - `hermetic` (default `true`): Strips ambient host skills, user-global MCP configs, and local memory files (`~/.claude`, `~/.codex`, ancestor `CLAUDE.md`) so runs are deterministic across machines.
-  - `stateless` (default `false`): Single-turn execution without cross-turn history retention.
-  - `compaction` (`trigger_threshold`, `recent_window`): **Single Compaction Owner** — governs whitebox loops and cold cross-harness session rebuilds; stateful external harnesses manage live in-session compaction and emit `CompactionComplete`.
-- **`workflow` (Cross-Harness Graph Orchestrator)**:
-  - Sits **above** individual harnesses (`_type: sequential | fanout | router | loop | supervisor | custom:<dotted>`).
-  - Each step in `steps[]` binds **exactly one** `agent` (which may run on any `harness` + `model`) or deterministic `tool`, with `depends_on` DAG edges, `when` CEL guards, `isolation` (`shared | worktree | cow_sandbox | readonly`), and optional `handoff_schema` enforcing structured output contracts across heterogeneous harnesses.
-  - When `workflow` is present at top level, `WorkflowRuntime` owns the outer control loop; top-level `harness` (if present) serves solely as the default inherited kernel for sub-agents that omit `harness`.
+Memory separates `provider`/logical `store`, `recall` mode (auto/tool/hybrid),
+`write` mode (auto_extract/tool/readonly), and exposed model-facing `operations`
+(recall/store/forget). Defaults in an enabled memory block are hybrid recall,
+readonly writes, top_k 5, per_session scope and a recall tool only.
 
-### 3.3 `instructions`, `skills`, `mcp`, `tools`, `agents`
-- **`instructions`**: Portable user-authored prompt; framework lifecycle instructions are appended at runtime only.
-- **`skills`**: `SKILL.md` directories or inline objects (`schema/skill.schema.json`). `user_invocable: true` exposes `/<name>` slash commands; `model_invocable: true` enables autonomous model loading; vendor-specific fields live under `x-harness`.
-- **`mcp` (Top-Level Protocol Bus)**: Maps 1:1 to Agent Plugins `mcp.json` (`stdio | streamable-http | sse`, `schema/mcp.schema.json`), covering MCP Tools, Resources, and Prompts. `extensions["dev.agent-spec"]` supports `allowed_tools` (preventing context-window bloat) and `proxy_mode` (`auto | gateway | direct`).
-- **`tools` & `agents`**:
-  - `tools.builtins`: Platform tools (`web_search`, `web_fetch`, `web_read`, …).
-  - `tools.functions`: OpenAI function-calling schema (`schema/function-tool.schema.json`) with `runtime: server | client | command | http` and `x-vendor` extension slot.
-  - `agents` & `tools.agents`: Sub-agents are directory/YAML paths or inline `AgentSpec` objects, isolated by default (zero implicit tool/skill inheritance). `tools.agents` exposes allowlisted sub-agents for dynamic delegation (`mode: sync | async`, `isolation: shared | worktree | cow_sandbox | readonly`).
+Readonly forbids mutating operations. Tool write requires store; tool/hybrid
+recall requires recall. Auto recall and tool writing can coexist. Auto-extraction
+may optionally coexist with explicitly declared mutation tools. Only actual
+exposed operations reserve generated memory_* tool names. Developer CRUD rights
+belong to access/platform policy, not the Agent's memory operation list.
 
-### 3.4 `memory` & `rag` — Dual-Mount Stateful and Knowledge Ecosystems
-Because closed-loop CLI/SDK harnesses do not expose internal mid-turn Python memory hooks, `memory` and `rag` lower deterministically onto **Turn Envelope** + **Reverse MCP**:
-- **`memory`**:
-  - `provider`: `builtin | mem0 | reme | atommem | zep | pgvector | file | custom:<dotted>`.
-  - `mount`: `auto_inject` (pre-turn recall wrapped in `<untrusted_memory>` + post-turn async extraction), `agentic` (`memory_recall` / `memory_store` / `memory_forget` MCP tools), or `hybrid` (default — both).
-  - `scopes`: `per_session | per_user | cross_user`; `write_policy`: `auto_extract | explicit_tool | readonly`.
-- **`rag`**:
-  - `provider`: `hybrid | codegraph | llamaindex | ragflow | dify | nim_retriever | custom:<dotted>`.
-  - `mount`: `agentic` (default — exposes `knowledge_search` / `knowledge_read` MCP tools & resources for multi-hop mid-turn lookup), `passive` (pre-turn `<untrusted_knowledge>` grounding), or `hybrid`.
-  - `sources[]` (`{name, index, description}`), `reranker`, `top_k`, and `acl_passthrough: true` (host-side caller principal forwarding for document RBAC without leaking user tokens into the sandbox).
+Provider records share id, content, type, scope, subject, source, metadata,
+created_at, updated_at, revision and optional expires_at. Trusted tenant/subject
+bindings come from platform context. Updates use revision checks; retrieval,
+management and migration preserve provenance and expiry. Session execution state
+and pending tool calls are runtime state, not this long-term memory contract.
 
-### 3.5 `guardrails`, `sandbox`, `trajectory`, `eval` — Governance & Data Flywheel
-- **`guardrails`**:
-  - Three policy variants: `rule` (side-effect-free CEL `check` + `enforce`), `function` (callable path or `{path, arguments}`), and `prompt` (LLM classifier with `30`s default budget).
-  - **Anti-Bypass MCP Enforcement (`mcp_enforcement: auto | gateway`)**: When a harness lacks native `PreToolUse` hooks for external MCP calls, `auto` transparently routes declared `mcp:` servers through `HarnessBridge`'s MCP proxy so `tool_call` / `tool_result` policies cannot be bypassed.
-- **`sandbox`**: `none | auto | linux_bwrap | darwin_seatbelt | container`, `read_paths`, `write_paths` (`copy_on_write`), `mask_paths`, `env_passthrough`, `egress_rules`, and host-bound `credential_proxy` (real tokens never enter the sandbox).
-- **`trajectory` (ATIF v1.8 + Fidelity Grading)**: Emits `schema/trajectory.schema.json` documents stamped with `extra.fidelity`:
-  - `full_whitebox`: Exact per-LLM-call prompts, reasoning, cache metrics, and logprobs (safe for SFT/RL training).
-  - `bridged_events`: Complete tool-call/observation and turn usage via SDK/ACP/MCP bridges (valid for `eval`; filtered from raw token-level RL unless re-tokenized).
-  - `tui_observed`: Reconstructed from terminal/RPC mirror (for observability & outcome eval only).
-- **`eval` (Cross-Harness Evaluation Suite)**: Inline object or relative YAML path declaring `dataset` (`.jsonl`/`.yaml`), `isolation` (`cow_sandbox | worktree | mock_writes`), optional cross-benchmark `matrix` (`harnesses[]` × `models[]`), pluggable `evaluators[]` (`trajectory_match | llm_rubric | rag_groundedness | script | custom`), and pass/cost/latency `gates`.
+RAG sources use `{name, ref, description?, config?}`. A ref can identify a service,
+collection or corpus; it does not require a physical index. Retrieval and source
+reading belong to the provider. `mount` selects passive/agentic/hybrid use.
 
----
+## 6. Context ownership and budgets
 
-## 4. Security & Validation Invariants
+Context sources reference memory, rag.<source>, history, or tool_results. They
+must not redefine retrieval endpoints/credentials. Retrieval adapters produce
+entries; context controls admission, allocation, deduplication and compression.
+Platform-visible entries include stable identity, source, timestamps, provenance,
+sensitivity and content. Unknown sensitivity defaults to exclusion. Sensitivity
+labels come from trusted ingestion; authorization/sensitivity filtering precedes
+deduplication or compression. Derived content retains the highest sensitivity of
+its contributing entries. Sensitive details must not leak in excluded-entry logs.
 
-1. **Two-Stage Variable Resolution**: `${ENV_VAR}` resolves only at trusted deploy/build boundaries (never at runtime for tenant uploads); `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` resolve at workspace staging time and are forbidden in MCP `command`, `url`, and `headers`.
-2. **Untrusted Data Framing**: Recalled `memory` items, `rag` chunks, and MCP/tool outputs enter prompts inside explicit untrusted delimiters (`<untrusted_memory>`, `<untrusted_knowledge>`).
-3. **Fail-Loud Capability & Safety Checks**: `egress_rules` / `credential_proxy` on `sandbox.type: none`, vendor-locked gateway overrides (`cursor`, `copilot`), model-family mismatches, and `proxy_mode: direct` MCP servers that would bypass `guardrails` all fail at compile time.
+For each selected model, let C be context capacity, O the reserved output tokens,
+and M the safety margin (256 by default). Available input A = C - O - M. A percent
+budget is a fraction of A; an integer budget B must not exceed A. Non-positive A
+is an error. System instructions and tool schemas count toward B. At runtime
+subtract fixed content F to obtain P = B - F. Conversation reservation is computed
+from P; source quotas use the remaining pool. Percent quotas must sum to at most
+100%; integer and mixed quotas must fit their pool. Spare capacity is distributed
+by source priority, then declaration order. Static checks cannot know actual F;
+runtime token accounting and a final fit check are mandatory.
 
-```bash
-python validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
-```
+Exact deduplication is the default. Semantic deduplication requires an explicit
+provider. Conflict policy is mark/newest/source_priority. History summarization
+and overflow compression require a declared compressor. Compression selects a
+provider, strategy, timeout, failure behavior and protected spans; algorithmic
+compression has no implicit vendor dependency. Entry compaction is configured
+once through `entry_compaction`, separately from final assembly compression.
+
+System instructions and tool-call/result structure remain protected. Tool calls
+and their results form atomic groups: dropping a group must never leave dangling
+calls or results. Protected spans that alone exceed budget cause failure, not
+silent corruption. `return_original`/`passthrough` never bypass the final fit check.
+If still oversized after the selected fallback, fail before the model request.
+
+The harness descriptor must support platform context ownership. A closed harness
+cannot claim that platform configuration controls invisible mid-turn context.
+Exactly one implementation owns compaction for a given context; v1 harness-level
+compaction must be migrated deliberately.
+
+## 7. Guardrails and rule packages
+
+Every rule/function/prompt policy requires explicit events. A rule's check being
+true means its enforce action applies. False means no decision. Function policies
+return a normalized decision (allow/ask/deny/redact/redirect plus typed patches,
+reason and permitted label updates); failures default to deny. Prompt policies
+require a named judge model and an enforce action applied to a positive
+classification. Malformed/unknown classifications are failures, never an allow.
+
+All applicable local/package policies participate. Deny overrides other decisions;
+ask requires an approval bound to the final payload. Transformations execute in
+priority/declaration order, followed by final authorization and deny/approval
+checks. Rewrite cycles must be bounded and fail closed. Function label updates
+are limited to set_labels and the declared label values. Observe hooks cannot
+override the policy engine. External MCP tools require native interception or a
+validated gateway; direct mode cannot bypass tool policies, filters or subscribed
+tool lifecycle hooks.
+
+Filters resolve registered implementations and can target user, model and tool
+events. Retrieved entries enter the same typed context-admission pipeline; their
+checks must occur before model exposure. Critical categories cannot be configured
+to warn/allow and remain closed even when noncritical failures allow fail_open.
+Blocking/redacting streaming filters buffer and inspect before emission;
+`stream_first: true` is rejected. UTF-8 text chunk_size/context_size count Unicode
+code points. Filters must retain enough boundary context for their declared
+guarantees; buffered chunks are not released until the decision is complete.
+
+Rule packages reuse `uses`/`plugin.exports`; Agent configuration references a
+resolved package. A digest is integrity metadata, not a signature. Signature
+metadata names digest, signature bundle and expected signer; cryptographic and
+trust verification belongs to package admission. Tests, signing, publishing and
+rollback occur in the package release service, never while merely saving an Agent.
+
+## 8. Sandbox and Agent-local access
+
+Sandbox provider is an implementation id; hosting mode and deployment placement
+remain platform bindings. Providers declare whether a template is required.
+Requirements express CPU, memory (Mi/Gi), GPU count, nested-container and persistent
+workspace needs. Limits are requests bounded by tenant policy, not grants.
+Daily counters require explicit agent/tenant accounting scope and platform-wide
+aggregation; the platform defines time-zone/window semantics and concurrency-safe
+accounting. Omitted limits inherit platform quotas.
+
+Files use contained source and absolute sandbox target with readonly/readwrite
+mode. Ports express protocol and private/public visibility requests; declaration
+alone never exposes a port. Network defaults to deny when the block is present.
+L3 host/port rules and L7 method/path rules require distinct capabilities; L7
+matching requires a suitable proxy. Credential proxies reference cred_id; retrieval,
+host matching and injection are authorized at execution time. Provider none cannot
+enforce isolation rules. Platform admission rejects unsupported requests before run.
+
+`access` holds Agent-local policy_ref, required_permissions and allow/deny
+statements. Resources use self or self/* within the current Agent's resource
+namespace. Tenant roles, memberships and backend configuration are external.
+Effective grants must satisfy publisher authority, tenant boundaries and caller
+identity; explicit deny prevails. Unmatched requests remain denied unless an
+applicable platform policy grants them. Local YAML cannot widen a mandatory cap.
+
+## 9. Telemetry, trajectory and audit
+
+Telemetry separates traces, metrics, logs and ATIF trajectory. Exporters declare
+id, provider, signals, configuration, endpoint/protocol where applicable,
+credential reference, batching, retry and overflow policy. A provider must support
+each selected signal. Trajectory encoding (JSON/JSONL), compression and destination
+are separate choices. Different signals can use different or multiple exporters.
+
+Histograms use increasing duration boundaries. Quantiles use numbers strictly
+between 0 and 1. Dimensions and cardinality limits are validated by the backend;
+trusted tenant/Agent resource attributes are injected by the platform. Agent-level
+redaction cannot weaken tenant redaction. Retention requires backend enforcement.
+Operational traces may be sampled; evaluation trajectories must be complete when
+captured. Operational trace sampling does not sample metrics/logs or audit events.
+
+Mandatory audit is platform-owned: config_change, permission_change, secret_read,
+data_delete, approval_decision, policy_publish, bypass, audit_query. Agent YAML may
+request additional_events or reference a stronger audit policy. It cannot turn
+off mandatory events, replace the audit backend or shorten the retention floor.
+Audit requires independent durable confirmation, authorized query, integrity
+verification and immutable/tamper-evident retention. A platform must define which
+protected operations fail when durable audit confirmation is unavailable. Normal
+telemetry drop policies must never be reused for mandatory audit.
+
+## 10. Evaluation and paired experiments
+
+`eval` is inline or a contained suite file. It declares definition identity/version,
+benchmark (local path or registered id/version/task_type), metrics, gates,
+robustness and isolation. Default auto_run is manual. on_create schedules a
+separate platform job; validation does not execute a benchmark. Each metric owns
+one scorer reference/configuration, aggregation and direction. Reference-based
+metrics declare reference_field. Judges reference models; scores have no competing
+global correctness method. Quality, cost and latency gates all remain supported.
+Gate numbers use the metric's unit (e.g. latency_ms uses milliseconds).
+
+Evaluation snapshots resolved Agent configuration, models, provider descriptors,
+packages, benchmark, scorers, seeds, perturbations and relevant environment
+versions. Seeds do not promise deterministic remote model behavior. Partial,
+failed or timed-out cases remain accounted for according to the scorer contract;
+they cannot be silently removed to inflate quality. Evaluation runs use an isolated
+workspace and honor platform constraints independently of variant configuration.
+
+Experiments are offline, paired comparisons: every selected case runs on every
+variant. sample_size counts independent case ids, not repeated runs. Variants use
+recursive object overrides (arrays/scalars replace) against the full Agent spec;
+every result is revalidated. Identity, imports, exports, access and evaluation
+cannot be overridden by a variant. Optional single_factor requires exactly one
+changed configuration path relative to baseline. This is not online traffic
+assignment, and there is no ratios field.
+
+The experiment names a baseline, comparison metrics, primary_metric, nonnegative
+min_effect, significance method and gates. Positive improvement is oriented using
+the primary metric's direction. Bootstrap resamples case ids jointly across paired
+variants, keeping repeats clustered; t-tests use per-case paired differences.
+Bayesian analysis names its statistical model and posterior threshold rather than
+reusing alpha. Holm adjustment applies to the declared family of frequentist
+comparisons. Gates are constraints, not additional implicit hypothesis searches.
+
+Improvement must meet the declared statistical criterion and minimum practical
+effect, and pass all gates. Missing data, degenerate intervals, insufficient
+independent cases or an uncomputable criterion produce insufficient_evidence.
+The output is pass/fail/insufficient_evidence with diagnostics. It never deploys
+or merges a change; release decisions remain a separate platform operation.
+
+## 11. Capability packages
+
+`plugin` remains the Agent's export declaration: package name/version, metadata,
+exports, typed inputs, explicit resource files and versioned dependencies.
+Exports reference already-declared skills/tools/MCP/subagents/policies/hooks or
+whole singleton blocks; definitions are not duplicated. Unselected capabilities
+remain private. Packaging follows declared dependencies; prose/code dependencies
+that cannot be resolved statically must be declared explicitly. Credentials,
+session histories and stored memory are not implicitly bundled.
+
+`uses` declares ref/version, optional integrity/namespace and typed `with` inputs.
+Components resolve into package-qualified names; ambiguous collisions fail.
+Singleton exports never silently replace the importing Agent's execution settings.
+The builder generates a manifest from the source, and release tooling produces
+immutable versioned artifacts. Target exporters produce Claude Code/DeepSeek/etc.
+formats and reject unsupported translations. Packaging, fetching, execution and
+publishing are future services; static catalog descriptors do not download code.
+
+## 12. Validation boundaries
+
+1. Structural: versioned JSON Schema, types, enums, embedded schemas and units.
+2. Semantic: references, resource containment/cycles, default normalization,
+   model fallback and context budgets, operation consistency, gates and variants.
+3. Capability: supplied trusted implementation descriptors, configuration schemas,
+   events, supported parameters, signals, strategies and isolation features.
+4. Platform admission: identities, quotas, credentials, signature trust, package
+   availability and deployment bindings. Not implemented here.
+5. Runtime conformance: actual buffering, hooks, context fit, audit durability,
+   resource enforcement, cancellation and result handling. Requires integration tests.
+
+Unknown capability references are unverified warnings, failing --strict. Reference
+descriptors exist solely to exercise contracts offline, not to advertise a working
+runtime. Workflow remains optional/reserved and reports an unsupported execution
+warning in v2. No automatic external-network lookups or plugin execution occur.

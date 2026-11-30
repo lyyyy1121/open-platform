@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/sandbox.schema.json",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "type": "string",
+      "minLength": 1
+    },
+    "template": {
+      "type": "string",
+      "minLength": 1
+    },
+    "config": {
+      "type": "object"
+    },
+    "requirements": {
+      "type": "object",
+      "properties": {
+        "cpu": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMinimum": 0
+        },
+        "memory": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[1-9]\\d*(?:Mi|Gi)$"
+        },
+        "gpu": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "docker_in_docker": {
+          "type": "boolean"
+        },
+        "persistent_workspace": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_duration_per_run": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration"
+        },
+        "max_commands_per_day": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_cpu_hours_per_day": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMinimum": 0
+        },
+        "accounting_scope": {
+          "enum": [
+            "agent",
+            "tenant"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "max_commands_per_day"
+                ]
+              },
+              {
+                "required": [
+                  "max_cpu_hours_per_day"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "accounting_scope"
+            ]
+          }
+        }
+      ]
+    },
+    "ports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "protocol": {
+            "enum": [
+              "tcp",
+              "udp"
+            ],
+            "default": "tcp"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "public"
+            ],
+            "default": "private"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "port"
+        ]
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "mode": {
+            "enum": [
+              "readonly",
+              "readwrite"
+            ],
+            "default": "readonly"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "target"
+        ]
+      }
+    },
+    "read_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "write_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "mask_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "env_passthrough": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "enum": [
+            "deny"
+          ],
+          "default": "deny"
+        },
+        "allowlist": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9*.-]+$"
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "uniqueItems": true
+              },
+              "methods": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "GET",
+                    "HEAD",
+                    "POST",
+                    "PUT",
+                    "PATCH",
+                    "DELETE",
+                    "OPTIONS"
+                  ]
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              "scheme": {
+                "enum": [
+                  "http",
+                  "https"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "host"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "credential_proxy": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scheme": {
+            "enum": [
+              "bearer",
+              "basic",
+              "token"
+            ]
+          },
+          "cred_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "username": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "host",
+          "scheme",
+          "cred_id"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "provider"
+  ]
+}

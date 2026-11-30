@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/capabilities.schema.json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    },
+    "harnesses": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    },
+    "filters": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    },
+    "scorers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    },
+    "packages": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "exports": {
+            "type": "object",
+            "properties": {
+              "skills": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "mcp": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "agents": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "guardrails": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "hooks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "instructions": {
+                "const": true
+              },
+              "memory": {
+                "const": true
+              },
+              "rag": {
+                "const": true
+              },
+              "harness": {
+                "const": true
+              },
+              "context": {
+                "const": true
+              },
+              "sandbox": {
+                "const": true
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 1
+          },
+          "inputs_schema": {
+            "type": "object"
+          },
+          "integrity": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "exports",
+          "inputs_schema",
+          "integrity"
+        ]
+      }
+    },
+    "benchmarks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "task_type": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "task_type"
+        ]
+      }
+    },
+    "statistics": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Implementation"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version"
+  ],
+  "$defs": {
+    "Implementation": {
+      "type": "object",
+      "properties": {
+        "config_schema": {
+          "type": "object"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Event"
+          },
+          "uniqueItems": true
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "requires_template": {
+          "type": "boolean"
+        },
+        "model_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "parameters_schema": {
+          "type": "object"
+        },
+        "context_window": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "input_modalities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "strategies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "config_schema",
+        "features"
+      ]
+    }
+  }
+}

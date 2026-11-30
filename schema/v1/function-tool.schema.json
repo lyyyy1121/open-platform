@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/function-tool.schema.json",
+  "title": "Function Tool Block (OpenAI function-calling JSON Schema)",
+  "description": "A callable tool declared in OpenAI function-calling shape (`name`, `description`, `parameters`) plus portable execution binding (`runtime`: server | client | command | http). Vendor-specific execution backends (e.g. catalog functions) attach under `x-vendor` rather than polluting the core runtime enum.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "description", "parameters"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]+$",
+      "maxLength": 64
+    },
+    "description": { "type": "string", "minLength": 1 },
+    "runtime": {
+      "enum": ["server", "client", "command", "http"],
+      "default": "server",
+      "description": "Execution target: 'server' (Python/TS callable), 'client' (caller-handled tool call), 'command' (local executable), or 'http' (webhook endpoint)."
+    },
+    "callable": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Dotted import path ('mytools.arxiv.search') or bundle-relative file:symbol ('./tools/arxiv.py:search') for runtime='server'."
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Executable token or ./-relative script for runtime='command'."
+    },
+    "args": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Static CLI arguments prepended for runtime='command'."
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https?://",
+      "description": "Target HTTP(S) endpoint for runtime='http'."
+    },
+    "parameters": {
+      "type": "object",
+      "description": "JSON Schema describing the tool's input arguments.",
+      "required": ["type", "properties"],
+      "properties": {
+        "type": { "const": "object" },
+        "properties": { "type": "object" },
+        "required": { "type": "array", "items": { "type": "string" } },
+        "additionalProperties": { "type": ["boolean", "object"] }
+      }
+    },
+    "timeout": { "type": ["integer", "null"], "minimum": 1 },
+    "retry": { "$ref": "https://agent-spec.dev/schemas/agent-spec.schema.json#/$defs/RetryPolicy" },
+    "x-vendor": {
+      "type": "object",
+      "description": "Vendor-specific execution metadata (e.g. Unity Catalog path, serverless ARN).",
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          { "not": { "required": ["runtime"] } },
+          { "properties": { "runtime": { "const": "server" } }, "required": ["runtime"] }
+        ]
+      },
+      "then": { "required": ["callable"] }
+    },
+    {
+      "if": {
+        "properties": { "runtime": { "const": "client" } },
+        "required": ["runtime"]
+      },
+      "then": {
+        "not": { "anyOf": [{ "required": ["callable"] }, { "required": ["command"] }, { "required": ["url"] }] }
+      }
+    },
+    {
+      "if": {
+        "properties": { "runtime": { "const": "command" } },
+        "required": ["runtime"]
+      },
+      "then": { "required": ["command"] }
+    },
+    {
+      "if": {
+        "properties": { "runtime": { "const": "http" } },
+        "required": ["runtime"]
+      },
+      "then": { "required": ["url"] }
+    }
+  ]
+}

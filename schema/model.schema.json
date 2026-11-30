@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/model.schema.json",
+  "type": "object",
+  "properties": {
+    "routing": {
+      "type": "object",
+      "properties": {
+        "primary": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+        },
+        "fallback": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+              },
+              "when": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "upstream_error",
+                    "timeout",
+                    "rate_limited",
+                    "context_overflow"
+                  ]
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "model",
+              "when"
+            ]
+          }
+        },
+        "retry": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Retry"
+        },
+        "total_timeout": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+          "default": "2m"
+        },
+        "capability_filter": {
+          "type": "object",
+          "properties": {
+            "require": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "on_partial_response": {
+          "enum": [
+            "fail"
+          ],
+          "default": "fail"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "primary"
+      ]
+    },
+    "model_params": {
+      "$ref": "https://agent-spec.dev/schemas/model.schema.json#/$defs/Parameters"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "routing"
+  ],
+  "$defs": {
+    "Definition": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connection": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "credential_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_params": {
+          "$ref": "https://agent-spec.dev/schemas/model.schema.json#/$defs/Parameters"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "Parameters": {
+      "type": "object",
+      "properties": {
+        "temperature": {
+          "type": "number",
+          "minimum": 0
+        },
+        "top_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stop": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "frequency_penalty": {
+          "type": "number"
+        },
+        "presence_penalty": {
+          "type": "number"
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thinking_budget": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "response_format": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "text",
+                    "json_object"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "json_schema"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "schema"
+              ]
+            }
+          ]
+        },
+        "provider_options": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

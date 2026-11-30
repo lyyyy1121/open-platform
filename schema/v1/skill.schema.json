@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/skill.schema.json",
+  "title": "Skill Block (Agent Skills spec — SKILL.md frontmatter)",
+  "description": "Conforms to the Agent Skills open standard (https://agentskills.io). A skill is a directory containing SKILL.md (YAML frontmatter + Markdown body) or an inline skill object. Slash commands and model-selected skills unify here via `user_invocable` and `model_invocable`; harness-specific knobs live under `x-harness`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "description"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 64,
+      "description": "Invocation identifier, kebab-case."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Concise summary of when to invoke this skill; consumed by the model and command picker."
+    },
+    "license": { "type": "string", "description": "SPDX license identifier." },
+    "compatibility": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Environment or harness compatibility constraint, e.g. 'claude-code>=2.1.400'."
+    },
+    "user_invocable": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, surfaces as a user-callable /<name> slash command in interactive UIs."
+    },
+    "model_invocable": {
+      "type": "boolean",
+      "default": true,
+      "description": "When true, the model may load this skill autonomously on demand."
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Free-form key-value annotations."
+    },
+    "content": {
+      "type": "string",
+      "description": "Markdown instruction body (required when declared inline in agent.yaml; extracted from SKILL.md body on disk)."
+    },
+    "x-harness": {
+      "type": "object",
+      "description": "Harness-specific extensions (allowed-tools, model, effort, ...). Portable runtimes ignore unknown keys.",
+      "additionalProperties": true
+    }
+  }
+}
