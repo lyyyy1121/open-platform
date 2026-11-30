@@ -2,6 +2,11 @@
 
 一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 通过配置生成与本地 MCP/Hook 运行时桥接，可同时适配 **Claude Code、Codex、Pi、DeepSeek Harness** 等不同智能体运行环境。
 
+0.1 的增量契约校验补充了插件参数类型、可选的组件选择、覆盖冲突和 Agent 能力
+导出声明。协议与已有 CLI 入口保持一致；参见 [组件选择示例](examples/plugin-selection/agent.yaml)
+以及 [仍缺少的能力与本次范围](CONTRACT_GAPS.md)。`exports` 目前仅声明和校验导出范围，
+不执行发布；现有 `build-plugin` 仍使用插件目录。
+
 ## 目录结构
 
 ```text

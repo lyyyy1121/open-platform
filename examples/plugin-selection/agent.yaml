@@ -1,0 +1,17 @@
+spec_version: "0.1"
+name: selected-researcher
+version: 0.1.0
+harness:
+  adapter: codex
+instructions: Use the selected lookup capability to answer the user's question.
+plugins:
+  - ref: ./capabilities
+    version: "^1.0.0"
+    with:
+      recall_count: 3
+    select:
+      tools: [lookup]
+      memory: true
+exports:
+  tools: [lookup]
+  memory: true

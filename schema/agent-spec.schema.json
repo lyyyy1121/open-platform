@@ -25,6 +25,12 @@
     "license": { "type": "string" },
     "author": { "$ref": "https://agent-spec.dev/schemas/plugin.schema.json#/$defs/Author" },
 
+    "exports": {
+      "description": "Optional declaration selecting capabilities from this compiled Agent for future packaging; does not publish or execute them.",
+      "allOf": [{ "$ref": "#/$defs/FacetSelection" }],
+      "minProperties": 1
+    },
+
     "plugins": {
       "description": "Ordered stack of Open, Hybrid, or Harness-Native plugins (`claude:...`, `codex:...`, `pi:...`, `dsh:...`, registry ref, or local path). Inline capability blocks on `agent.yaml` stack above `plugins` as the implicit `@self` overlay.",
       "type": "array",
@@ -300,6 +306,62 @@
   },
 
   "$defs": {
+    "FacetSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "memory": {
+          "type": "boolean"
+        },
+        "rag": {
+          "type": "boolean"
+        },
+        "guardrails": {
+          "const": true
+        }
+      }
+    },
+
     "PluginMount": {
       "oneOf": [
         { "type": "string", "minLength": 1 },
@@ -336,6 +398,7 @@
               "default": "warn_degrade",
               "description": "Policy when a hybrid plugin's core facets match but an optional vendor-enhancing facet is skipped."
             },
+            "select": { "$ref": "#/$defs/FacetSelection", "description": "Optional portable component selection. Omitted preserves whole-package mounting; guardrails remain mandatory." },
             "override": { "type": "boolean", "default": false }
           }
         }

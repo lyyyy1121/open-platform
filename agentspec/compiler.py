@@ -13,6 +13,7 @@ from referencing.jsonschema import DRAFT202012
 
 from . import SPEC_VERSION
 from .diagnostics import DiagnosticReport, satisfies_semver
+from .contracts import check_selection, select_plugin
 from .loader import (
     PluginResolver,
     load_yaml,
@@ -86,6 +87,7 @@ def validate_json_schema(
     report: DiagnosticReport,
     *,
     subschema: dict[str, Any] | None = None,
+    redact_values: bool = False,
 ) -> None:
     target = subschema if subschema is not None else raw_schemas[schema_uri]
     validator = Draft202012Validator(target, registry=reg)
@@ -98,7 +100,7 @@ def validate_json_schema(
         report.error(
             "E_SCHEMA_INVALID",
             loc or base_path or "<root>",
-            f"{err.message} [{schema_tag}]",
+            f"{('resolved value violates ' + str(err.validator) + ' constraint') if redact_values else err.message} [{schema_tag}]",
         )
 
 
@@ -190,6 +192,18 @@ class SpecCompiler:
             )
         return None
 
+    def _validate_plugin_facets(self, package: LoadedPluginPackage, location: str, report: DiagnosticReport) -> None:
+        fields = {"tools": package.tools, "mcp": package.mcp_servers, "memory": package.memory,
+                  "rag": package.rag, "guardrails": package.guardrails, "agents": list(package.agents)}
+        if package.hooks:
+            fields["hooks"] = {"events": package.hooks}
+        for name, value in fields.items():
+            if value is not None:
+                validate_json_schema(value, ROOT_SCHEMA_URI, self._raw_schemas, self._reg,
+                                     f"{location}.{name}", report,
+                                     subschema={"$ref": ROOT_SCHEMA_URI + "#/properties/" + name},
+                                     redact_values=True)
+
     def _compile_dict(
         self,
         spec: dict[str, Any],
@@ -231,8 +245,24 @@ class SpecCompiler:
 
         for idx, pm in enumerate(spec.get("plugins") or []):
             ploc = f"{prefix}plugins[{idx}]"
+            before = len(report.errors)
             pkg = self._plugin_resolver.resolve_mount(pm, root, ploc, report)
             if pkg is None:
+                continue
+            if len(report.errors) > before:
+                continue
+            self._validate_plugin_facets(pkg, ploc, report)
+            if len(report.errors) > before:
+                continue
+            if pkg.kind == "open" and pkg.root_dir is None:
+                report.warn("W_PLUGIN_UNRESOLVED", ploc, "registry plugin contents are unresolved; strict validation requires an inspectable package")
+            if isinstance(pm, dict):
+                if pm.get("version") and (not pkg.version or not satisfies_semver(pkg.version, pm["version"])):
+                    report.error("E_PLUGIN_VERSION", ploc, "resolved plugin version does not satisfy the requested version")
+                if pm.get("integrity"):
+                    report.warn("W_PLUGIN_INTEGRITY_UNVERIFIED", ploc, "artifact integrity verification is not implemented; this digest cannot be certified")
+                pkg = select_plugin(pkg, pm.get("select"), ploc + ".select", report)
+            if len(report.errors) > before:
                 continue
 
             # Check diamond dependency conflicts
@@ -332,8 +362,12 @@ class SpecCompiler:
         merged_rag: dict[str, Any] | None = None
         for pkg in active_plugins:
             if pkg.memory is not None:
+                if merged_memory is not None and not (pkg.override or pkg.plugin_id == "@self"):
+                    report.error("E_FACET_CONFLICT", f"{prefix}memory", "multiple plugins supply memory; use explicit override or component selection")
                 merged_memory = dict(pkg.memory)
             if pkg.rag is not None:
+                if merged_rag is not None and not (pkg.override or pkg.plugin_id == "@self"):
+                    report.error("E_FACET_CONFLICT", f"{prefix}rag", "multiple plugins supply rag; use explicit override or component selection")
                 merged_rag = dict(pkg.rag)
 
         if isinstance(merged_rag, dict):
@@ -380,6 +414,8 @@ class SpecCompiler:
             tblock = pkg.tools
             for b in tblock.get("builtins") or []:
                 bobj = {"name": b} if isinstance(b, str) else dict(b)
+                if bobj["name"] in builtins_merged and not can_override:
+                    report.error("E_DUPLICATE_TOOL", f"{prefix}tools.builtins", f"duplicate builtin tool {bobj['name']!r}")
                 builtins_merged[bobj["name"]] = (bobj, pkg.plugin_id)
             for fn in tblock.get("functions") or []:
                 fname = fn["name"]
@@ -582,6 +618,17 @@ class SpecCompiler:
                 mj_doc = json.loads((root / "mcp.json").read_text(encoding="utf-8"))
                 validate_json_schema(mj_doc, MCP_SCHEMA_URI, self._raw_schemas, self._reg, f"{prefix}mcp.json", report)
 
+        exports = dict(spec.get("exports") or {})
+        if exports:
+            if not any(value for value in exports.values()):
+                report.error("E_COMPONENT_NOT_FOUND", f"{prefix}exports", "export declaration must select at least one capability")
+            check_selection(exports, {"skills": set(skills_map), "mcp": set(mcp_raw_merged),
+                "tools": set(functions_merged) | set(builtins_merged) | {d.name for d in delegation_plans},
+                "hooks": set(hooks_merged), "agents": set(sub_agents_by_name),
+                "memory": merged_memory is not None, "rag": merged_rag is not None,
+                "guardrails": bool(policies_compiled or labels_merged)}, f"{prefix}exports", report)
+            if policies_compiled or labels_merged:
+                exports["guardrails"] = True
         return AgentPlan(
             spec_version=str(spec.get("spec_version", SPEC_VERSION)),
             name=str(spec["name"]),
@@ -620,6 +667,7 @@ class SpecCompiler:
             applied_plugins=tuple(p.plugin_id for p in active_plugins if p.plugin_id != "@self"),
             trace_fidelity=caps.trace_fidelity if caps else "bridged_events",
             degradation_warnings=tuple(degradation_warnings),
+            exports=exports,
         )
 
     def _build_self_overlay(

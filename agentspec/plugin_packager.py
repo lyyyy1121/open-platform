@@ -21,7 +21,7 @@ def query_compatible_plugins(
 ) -> list[dict[str, Any]]:
     """Backend catalog filter: given a selected `harness_id` (and optional version), return matching plugins."""
     canon_harness = canonicalize_adapter(harness_id)
-    resolver = PluginResolver()
+    resolver = PluginResolver(metadata_only=True)
     results: list[dict[str, Any]] = []
 
     for pdir in sorted(plugin_dirs):
@@ -65,7 +65,7 @@ def export_plugin_for_target(
     """Package a portable/DSH/Claude plugin directory into a native `claude-code`, `codex`, or `deepseek-harness` plugin."""
     canon_target = canonicalize_adapter(target)
     rep = DiagnosticReport()
-    resolver = PluginResolver()
+    resolver = PluginResolver(metadata_only=True)
     pkg = resolver.resolve_mount(plugin_dir.name, plugin_dir.parent, str(plugin_dir), rep)
     if pkg is None:
         raise ValueError(f"Failed to load plugin at {plugin_dir}: {[e.message for e in rep.errors]}")

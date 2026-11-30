@@ -99,3 +99,64 @@ x-harness:     { ... }           # 目标底座专属透传配置
 ### 4.3 `hooks` 与 `guardrails` 的职责边界
 - **`hooks`**：用于复用现有的格式化、日志记录等命令脚本；在部分底座（如 DeepSeek Harness 的 `hooks-claude-code`）中脚本异常默认记录日志并放行（Fail-Open），且不支持重写工具入参。
 - **`guardrails`**：由宿主进程内的 `GuardrailEngine` 执行，在 `request` 和 `tool_call` 阶段强制 **Fail-Closed（异常必阻断）**，支持跨底座工具名映射（`Bash` / `shell` / `bash`）与 `redirect` 参数重写。
+
+### 4.4 插件参数与绑定后的校验
+
+继续使用插件 `config_schema` 与挂载项 `with`。类型严格检查：布尔值不是整数，
+数字字符串不会自动转成数字，显式 null 不等于省略。`directory` / `file` 按字符串
+校验，不在编译时访问宿主文件。参数支持 enum、minimum、maximum、minLength、
+maxLength、pattern；默认值也必须满足约束，即使调用方覆盖了它。未知参数报错，
+包括未声明任何参数的插件。诊断不打印参数值。
+
+在 tools、memory、rag、hooks、guardrails 和 MCP 的结构化配置中，完整的
+`${config.KEY}` / `${user_config.KEY}` 字段引用保留参数类型；嵌入一段文本时生成
+文本。提示词和技能内容保持文本。未声明或未绑定的引用报错。配置绑定后的组件
+再通过原有 Agent 对应插槽的 Schema 校验，防止“参数是合法字符串、目标却需要整数”。
+敏感参数继续禁止进入提示词、技能和普通组件配置。
+
+插件目录筛选与插件格式转换使用元数据模式，允许保留尚未提供的参数占位符；
+不需要提供真实运行凭据。Agent 编译使用绑定模式，仍要求全部必填参数。
+
+### 4.5 可选的组件选择与覆盖
+
+```yaml
+plugins:
+  - ref: ./capabilities
+    version: "^1.0.0"
+    with: {recall_count: 3}
+    select:
+      tools: [lookup]
+      memory: true
+```
+
+省略 select 沿用整包挂载。写了 select 后，skills、mcp、tools、hooks、agents 按
+名称选择，memory/rag 用布尔值选择；未列出的可选能力不挂载。tools 的名称来自
+builtins/functions/agents 调用项，hooks 的名称是事件名。空对象不选择可选能力。
+未知名称报错，重复挂载仍执行原有冲突检查；不会自动补齐被排除的依赖组件。
+
+护栏和插件兼容/依赖要求不可通过 select 删除。可选 vendor overlay 不随便携组件
+选择装入；含强制原生扩展的包、不可检查的远程引用及原生包不能声称支持组件筛选。
+按名称选择子 Agent 暂要求内联定义；文件子 Agent 仍可通过原有整包方式挂载。
+
+两个插件同时提供 memory、rag 或同名 builtin 时，后者须显式 override，或通过
+select 消除重叠。@self 本地层的既有优先级保留。当前仍为单实例 memory/rag，
+本 PR 不引入运行时不能消费的命名实例配置。
+
+本地插件的 version 约束会与已加载版本比对。未取得内容的注册表插件及未实际
+验证的 integrity 会报告未验证警告，不能通过 --strict；声明摘要不等于完成验签。
+
+### 4.6 Agent 能力导出声明
+
+```yaml
+exports:
+  tools: [lookup]
+  memory: true
+```
+
+exports 使用与 select 相同的组件选择结构，引用的是编译、选择、覆盖完成后的
+Agent 能力。不存在或已被排除的组件不能导出；至少选择一项能力。存在的护栏/标签
+自动保留在导出声明中，不能通过省略或 false 将其去除。
+
+编译器将已校验声明保存到 AgentPlan.exports。该字段不改变运行权限，不复制记忆
+数据或凭据，不生成制品、不发布插件；后续导出器负责资源根、依赖和凭据引用处理。
+原有 build-plugin 的插件目录输入方式保持不变。其他能力缺口见 CONTRACT_GAPS.md。

@@ -1,0 +1,42 @@
+spec_version: "0.1"
+name: research-capabilities
+version: 1.0.0
+description: Static example of typed parameters and explicit component selection.
+config_schema:
+  recall_count:
+    type: integer
+    minimum: 1
+    maximum: 20
+    default: 5
+memory:
+  provider: builtin
+  mount: hybrid
+  write_policy: readonly
+  top_k: "${config.recall_count}"
+tools:
+  functions:
+    - name: lookup
+      description: Look up information; execution must be supplied by a client.
+      runtime: client
+      parameters:
+        type: object
+        properties:
+          query: {type: string}
+        required: [query]
+    - name: unused_lookup
+      description: A component deliberately not selected by the Agent.
+      runtime: client
+      parameters:
+        type: object
+        properties: {}
+guardrails:
+  policies:
+    - name: reject_empty_query
+      type: rule
+      on: ["tool_call:lookup"]
+      check:
+        lang: cel
+        expr: "!has(args.query) || size(args.query) == 0"
+      enforce:
+        action: deny
+        reason: A lookup query is required.

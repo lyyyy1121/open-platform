@@ -175,6 +175,7 @@ class AgentPlan:
     applied_plugins: tuple[str, ...]
     trace_fidelity: str
     degradation_warnings: tuple[str, ...] = ()
+    exports: dict[str, Any] = field(default_factory=dict)
 
     @property
     def requires_runtime_bridge(self) -> bool:
