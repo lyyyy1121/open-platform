@@ -5,7 +5,9 @@
 The CLI dispatches spec_version 1 to frozen legacy schemas/validation and version 2
 to the modular schemas and v2 validator. Structural errors stop semantic traversal
 of the malformed block. Valid v2 input is normalized without modifying the source.
-Cross-block checks and explicitly supplied capability metadata are then evaluated.
+Explicit package components are selected from supplied descriptors, bound to typed
+public inputs and revalidated before normalization. Cross-block checks and
+explicitly supplied capability metadata are then evaluated.
 Tests cover legacy compatibility, v2 examples, migration, CLI exits, schemas and
 semantic/capability failure boundaries. No user code is imported or executed.
 
@@ -14,7 +16,9 @@ flowchart LR
   YAML[agent.yaml] --> VERSION[Version dispatch]
   VERSION --> V1[Frozen v1 validation]
   VERSION --> SHAPE[v2 structural validation]
-  SHAPE --> NORM[Defaults in present blocks]
+  SHAPE --> SELECT[Explicit use selection and input binding]
+  SELECT --> RECHECK[Resolved structural validation]
+  RECHECK --> NORM[Defaults in present blocks]
   NORM --> SEM[References and cross-block constraints]
   CATALOG[Explicit trusted capability catalog] --> CAP[Capability checks]
   SEM --> CAP
@@ -27,6 +31,14 @@ metadata is passed using --capabilities and validated with
 hooks, filters, tools, scorers, statistical models, packages and benchmarks.
 Descriptor config/parameter/input schemas are themselves validated as JSON Schema.
 Agent-supplied bundles cannot silently supply their own authority/capability catalog.
+
+`validator/component_refs.py` performs in-memory selection only. It copies immutable
+descriptor definitions, validates declared JSON Pointer replacements and preserves
+local namespace/instance isolation. A dependency never implicitly mounts its exports.
+It does not fetch artifacts, execute callbacks or resolve package file resources;
+missing definitions cannot pass strict validation. Named memory/RAG instances,
+custom context providers/strategies and optional Agent I/O are schema contracts.
+They add no service implementation to this repository.
 
 ## Proposed platform interfaces (not implemented)
 

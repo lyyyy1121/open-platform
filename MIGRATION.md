@@ -49,3 +49,15 @@ declaration, and an actual package builder will generate a manifest. The new
 reference example intentionally uses offline reference descriptors rather than
 asserting compatibility with live vendor implementations. Production migration
 requires trusted descriptor bindings, deployment admission and runtime testing.
+
+Within the unmerged v2 proposal, imports now require explicit selections such as
+`memory: {use: research/memory}` or `runtime.hooks: [{use: research/hooks/notify}]`.
+Listing a package in uses no longer reserves or mounts all exported names. Catalog
+exports without component definitions remain usable dependency metadata but cannot
+resolve a selected component under strict validation. Package inputs must declare
+their target/path bindings; arbitrary overrides are not supported.
+
+Existing single memory/RAG objects retain their meaning and generated tool names.
+Moving to instances changes context refs and generated tool names explicitly; update
+tool allowlists and policies accordingly. The optional io block requires no change
+to existing chat Agents. See examples/capability-reuse for producer and consumer YAML.

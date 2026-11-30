@@ -6,239 +6,246 @@
     "policies": {
       "type": "array",
       "items": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
-          },
-          "type": {
-            "enum": [
-              "rule",
-              "function",
-              "prompt"
-            ]
-          },
-          "on": {
-            "type": "array",
-            "items": {
-              "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Event"
-            },
-            "minItems": 1,
-            "uniqueItems": true
-          },
-          "priority": {
-            "type": "integer",
-            "default": 0
-          },
-          "check": {
+        "oneOf": [
+          {
             "type": "object",
             "properties": {
-              "expr": {
-                "type": "string",
-                "minLength": 1
+              "name": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
               },
-              "lang": {
+              "type": {
                 "enum": [
-                  "cel"
-                ],
-                "default": "cel"
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "expr"
-            ]
-          },
-          "function": {
-            "oneOf": [
-              {
-                "type": "string",
-                "minLength": 1
+                  "rule",
+                  "function",
+                  "prompt"
+                ]
               },
-              {
+              "on": {
+                "type": "array",
+                "items": {
+                  "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Event"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "priority": {
+                "type": "integer",
+                "default": 0
+              },
+              "check": {
                 "type": "object",
                 "properties": {
-                  "path": {
+                  "expr": {
                     "type": "string",
                     "minLength": 1
                   },
-                  "arguments": {
-                    "type": "object"
+                  "lang": {
+                    "enum": [
+                      "cel"
+                    ],
+                    "default": "cel"
                   }
                 },
                 "additionalProperties": false,
                 "required": [
-                  "path"
-                ]
-              }
-            ]
-          },
-          "prompt": {
-            "type": "string",
-            "minLength": 1
-          },
-          "model": {
-            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
-          },
-          "timeout": {
-            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
-            "default": "30s"
-          },
-          "on_error": {
-            "enum": [
-              "deny"
-            ],
-            "default": "deny"
-          },
-          "enforce": {
-            "type": "object",
-            "properties": {
-              "action": {
-                "enum": [
-                  "allow",
-                  "ask",
-                  "deny",
-                  "redact",
-                  "redirect"
+                  "expr"
                 ]
               },
-              "params": {
-                "type": "object"
+              "function": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "arguments": {
+                        "type": "object"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "path"
+                    ]
+                  }
+                ]
               },
-              "reason": {
+              "prompt": {
                 "type": "string",
                 "minLength": 1
+              },
+              "model": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+              },
+              "timeout": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+                "default": "30s"
+              },
+              "on_error": {
+                "enum": [
+                  "deny"
+                ],
+                "default": "deny"
+              },
+              "enforce": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "allow",
+                      "ask",
+                      "deny",
+                      "redact",
+                      "redirect"
+                    ]
+                  },
+                  "params": {
+                    "type": "object"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "action"
+                ]
+              },
+              "condition": {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  ]
+                }
+              },
+              "set_labels": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
               }
             },
             "additionalProperties": false,
             "required": [
-              "action"
+              "name",
+              "type",
+              "on"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "rule"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "check",
+                    "enforce"
+                  ],
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "function"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "prompt"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "function"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "function"
+                  ],
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "check"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "prompt"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "enforce"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "prompt"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "prompt",
+                    "model",
+                    "enforce"
+                  ],
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "check"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "function"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
             ]
           },
-          "condition": {
-            "type": "object",
-            "additionalProperties": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              ]
-            }
-          },
-          "set_labels": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1
-            },
-            "uniqueItems": true,
-            "minItems": 1
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "name",
-          "type",
-          "on"
-        ],
-        "allOf": [
           {
-            "if": {
-              "properties": {
-                "type": {
-                  "const": "rule"
-                }
-              }
-            },
-            "then": {
-              "required": [
-                "check",
-                "enforce"
-              ],
-              "not": {
-                "anyOf": [
-                  {
-                    "required": [
-                      "function"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "prompt"
-                    ]
-                  }
-                ]
-              }
-            }
-          },
-          {
-            "if": {
-              "properties": {
-                "type": {
-                  "const": "function"
-                }
-              }
-            },
-            "then": {
-              "required": [
-                "function"
-              ],
-              "not": {
-                "anyOf": [
-                  {
-                    "required": [
-                      "check"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "prompt"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "enforce"
-                    ]
-                  }
-                ]
-              }
-            }
-          },
-          {
-            "if": {
-              "properties": {
-                "type": {
-                  "const": "prompt"
-                }
-              }
-            },
-            "then": {
-              "required": [
-                "prompt",
-                "model",
-                "enforce"
-              ],
-              "not": {
-                "anyOf": [
-                  {
-                    "required": [
-                      "check"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "function"
-                    ]
-                  }
-                ]
-              }
-            }
+            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
           }
         ]
       }

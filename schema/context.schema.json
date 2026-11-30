@@ -15,6 +15,13 @@
           "priority": {
             "type": "integer",
             "default": 0
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "config": {
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -79,9 +86,17 @@
           "type": "object",
           "properties": {
             "strategy": {
-              "enum": [
-                "exact",
-                "semantic"
+              "oneOf": [
+                {
+                  "enum": [
+                    "exact",
+                    "semantic"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^custom:[a-zA-Z0-9][a-zA-Z0-9_./-]*$"
+                }
               ],
               "default": "exact"
             },
@@ -100,6 +115,9 @@
                 "cross_source"
               ],
               "default": "within_source"
+            },
+            "config": {
+              "type": "object"
             }
           },
           "additionalProperties": false
@@ -108,12 +126,27 @@
           "type": "object",
           "properties": {
             "strategy": {
-              "enum": [
-                "mark",
-                "newest",
-                "source_priority"
+              "oneOf": [
+                {
+                  "enum": [
+                    "mark",
+                    "newest",
+                    "source_priority"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^custom:[a-zA-Z0-9][a-zA-Z0-9_./-]*$"
+                }
               ],
               "default": "mark"
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "config": {
+              "type": "object"
             }
           },
           "additionalProperties": false
@@ -140,11 +173,19 @@
           "minLength": 1
         },
         "strategy": {
-          "enum": [
-            "truncate",
-            "summary",
-            "hybrid",
-            "algorithmic"
+          "oneOf": [
+            {
+              "enum": [
+                "truncate",
+                "summary",
+                "hybrid",
+                "algorithmic"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^custom:[a-zA-Z0-9][a-zA-Z0-9_./-]*$"
+            }
           ]
         },
         "config": {

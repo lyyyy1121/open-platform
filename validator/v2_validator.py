@@ -19,6 +19,12 @@ from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 import v1_validator as legacy
 from capabilities import builtin_catalog
+from component_refs import (
+    apply_export_defaults,
+    bind_inputs,
+    export_components,
+    resolve_components,
+)
 
 BASE = "https://agent-spec.dev/schemas/"
 ROOT_SCHEMA_URI = BASE + "agent-spec.schema.json"
@@ -192,8 +198,7 @@ def normalize_spec(spec):
             respect_retry_after=True,
         ).items():
             retry.setdefault(k, v)
-    if "memory" in result:
-        m = result["memory"]
+    for _, m in instances(result.get("memory")):
         read = m.setdefault("recall", {})
         read.setdefault("mode", "hybrid")
         read.setdefault("top_k", 5)
@@ -226,6 +231,14 @@ def normalize_spec(spec):
         tool.setdefault("idempotent", False)
     raw, registry = load_schema_registry()
     return schema_defaults(result, raw[ROOT_SCHEMA_URI], registry)
+
+
+def instances(block):
+    if not block:
+        return []
+    if "instances" in block:
+        return list(block["instances"].items())
+    return [(None, block)]
 
 
 class Validator:
@@ -369,37 +382,43 @@ class Validator:
             )
         return desc
 
-    def imports(self, spec, prefix):
-        inventory = {}
-        aliases = set()
-        for i, item in enumerate(spec.get("uses", [])):
-            loc = prefix + f"uses[{i}]"
-            alias = item.get("as", item["ref"].rsplit("/", 1)[-1])
-            if alias in aliases:
-                self.error(loc, "duplicate import namespace")
-            aliases.add(alias)
-            package = self.descriptor("packages", item["ref"], loc)
-            if not package:
-                continue
-            if item["version"] != package["version"]:
-                self.error(loc, "package version differs from resolved descriptor")
-            if item.get("integrity", package["integrity"]) != package["integrity"]:
-                self.error(loc, "package integrity differs from resolved descriptor")
-            validate_block(
-                item.get("with", {}),
-                ROOT_SCHEMA_URI,
-                self.raw,
-                self.registry,
-                loc + ".with",
-                self.report,
-                subschema=package["inputs_schema"],
+    def component_shape(self, key, value, path):
+        kind, _, name = key.partition("/")
+        props = self.raw[ROOT_SCHEMA_URI]["properties"]
+        if kind in ("memory", "rag") and name:
+            schema = {"$ref": BASE + kind + ".schema.json#/$defs/Single"}
+        elif kind in ("instructions", "memory", "rag", "harness", "context", "sandbox"):
+            schema = props[kind]
+        elif kind == "agents":
+            schema = {"$ref": ROOT_SCHEMA_URI}
+        elif kind == "skills":
+            schema = props[kind]["items"]
+        elif kind == "mcp":
+            schema = props["mcp"]["additionalProperties"]
+        elif kind == "tools":
+            choices = props["tools"]["properties"]
+            category = (
+                "functions"
+                if isinstance(value, dict) and "parameters" in value
+                else "builtins"
             )
-            for kind, names in package["exports"].items():
-                if isinstance(names, list):
-                    inventory.setdefault(kind, set()).update(
-                        alias + "/" + name for name in names
-                    )
-        return inventory
+            schema = choices[category]["items"]
+        else:
+            container, field = (
+                ("runtime", "hooks") if kind == "hooks" else ("guardrails", "policies")
+            )
+            schema = self.raw[BASE + container + ".schema.json"]["properties"][field][
+                "items"
+            ]
+        validate_block(
+            value,
+            ROOT_SCHEMA_URI,
+            self.raw,
+            self.registry,
+            path + "." + key,
+            self.report,
+            subschema=schema,
+        )
 
     def events(self, events, desc, path):
         if desc:
@@ -417,7 +436,11 @@ class Validator:
     def validate(self, spec, root, prefix="", stack=(), variant=False):
         if not self.block(spec, "agent-spec", prefix):
             return
+        spec = resolve_components(spec, self, prefix)
+        if spec is None or not self.block(spec, "agent-spec", prefix):
+            return
         self.scalar_checks(spec, prefix)
+        authored = spec
         spec = normalize_spec(spec)
         if not prefix and not variant:
             self.report.normalized = spec
@@ -483,7 +506,8 @@ class Validator:
                         prefix + "model.routing." + name,
                         "model is incompatible with the harness",
                     )
-        imported = self.imports(spec, prefix)
+        # A dependency alone activates no components; explicit slot selections were resolved above.
+        imported = {}
         subagents = self.children(
             spec, root, prefix, stack, set(imported.get("agents", []))
         )
@@ -511,20 +535,28 @@ class Validator:
         tools = set(imported.get("tools", []))
         memory = spec.get("memory")
         sources = set()
-        if memory:
-            self.memory(memory, tools, prefix)
-        if "rag" in spec:
-            rag = spec["rag"]
+        for instance, item in instances(memory):
+            self.memory(item, tools, prefix, instance)
+        for instance, rag in instances(spec.get("rag")):
+            rag_loc = prefix + "rag" + (".instances." + instance if instance else "")
             desc = self.descriptor(
                 "providers",
                 "rag:" + rag["provider"],
-                prefix + "rag",
+                rag_loc,
                 rag.get("config", {}),
             )
-            self.require(desc, "retrieve", prefix + "rag")
-            sources = self.unique(rag["sources"], "name", prefix + "rag.sources")
+            self.require(desc, "retrieve", rag_loc)
+            source_names = self.unique(rag["sources"], "name", rag_loc + ".sources")
+            sources.update(
+                (instance + "." if instance else "") + name for name in source_names
+            )
             if rag.get("mount", "agentic") in ("agentic", "hybrid"):
-                tools.update(["knowledge_search", "knowledge_read"])
+                for operation in ("search", "read"):
+                    self.add_tool(
+                        tools,
+                        "knowledge_" + (instance + "_" if instance else "") + operation,
+                        rag_loc,
+                    )
         self.tools(spec, tools, subagents, root, prefix)
         mcp = spec.get("mcp", {})
         legacy._check_mcp_placeholders(mcp, prefix, self.report)
@@ -566,6 +598,8 @@ class Validator:
                 )
         if "eval" in spec:
             self.evaluation(spec, root, prefix, variant, stack)
+        for name, schema in spec.get("io", {}).items():
+            self.json_schema(schema, prefix + "io." + name)
         if "workflow" in spec:
             self.workflow(spec["workflow"], tools, subagents, pools, prefix)
         if "plugin" in spec:
@@ -580,6 +614,8 @@ class Validator:
                 "guardrails": {
                     x["name"] for x in spec.get("guardrails", {}).get("policies", [])
                 },
+                "memory": set(spec.get("memory", {}).get("instances", {})),
+                "rag": set(spec.get("rag", {}).get("instances", {})),
             }
             for kind, values in p["exports"].items():
                 if values is True:
@@ -597,6 +633,28 @@ class Validator:
                             )
             for path in p.get("files", []):
                 self.contained(root, path, prefix + "plugin.files")
+            components = export_components(authored)
+            bound, _ = bind_inputs(
+                self,
+                p.get("inputs", {}),
+                p.get("bindings", []),
+                components,
+                p["exports"],
+                {},
+                prefix + "plugin",
+                author=True,
+            )
+            for key, value in bound.items():
+                if value != components[key]:
+                    self.component_shape(key, value, prefix + "plugin.bindings")
+            if bound != components and not self.report.errors:
+                self.validate(
+                    apply_export_defaults(authored, bound),
+                    root,
+                    prefix + "plugin.defaults.",
+                    stack,
+                    variant=True,
+                )
             self.unique(
                 p.get("dependencies", []), "ref", prefix + "plugin.dependencies"
             )
@@ -643,8 +701,8 @@ class Validator:
             self.validate(child, child_root, loc + ".", child_stack)
         return names
 
-    def memory(self, m, tools, prefix):
-        loc = prefix + "memory"
+    def memory(self, m, tools, prefix, instance=None):
+        loc = prefix + "memory" + (".instances." + instance if instance else "")
         desc = self.descriptor(
             "providers", "memory:" + m["provider"], loc, m.get("config", {})
         )
@@ -665,7 +723,10 @@ class Validator:
             self.require(desc, "auto_extract", loc + ".write")
         for op in set(ops) | {"recall"}:
             self.require(desc, op, loc + ".operations")
-        tools.update("memory_" + op for op in ops)
+        for op in ops:
+            self.add_tool(
+                tools, "memory_" + (instance + "_" if instance else "") + op, loc
+            )
 
     def tools(self, spec, names, subagents, root, prefix):
         for i, item in enumerate(spec.get("tools", {}).get("builtins", [])):
@@ -729,8 +790,34 @@ class Validator:
                 "context ownership is unresolved without a known harness descriptor",
             )
         known = {"history", "tool_results"} | {"rag." + s for s in sources}
-        if memory:
-            known.add("memory")
+        for instance, _ in instances(memory):
+            known.add("memory" + ("." + instance if instance else ""))
+        for item in ctx.get("sources", []):
+            if item["ref"].startswith("custom:"):
+                if not re.fullmatch(r"custom:[a-zA-Z0-9][a-zA-Z0-9_./-]*", item["ref"]):
+                    self.error(
+                        loc + ".sources",
+                        "custom context source requires a nonempty namespaced identifier",
+                    )
+                if not item.get("provider"):
+                    self.error(
+                        loc + ".sources",
+                        "custom context source requires an explicit provider",
+                    )
+                else:
+                    desc = self.descriptor(
+                        "providers",
+                        "context_source:" + item["provider"],
+                        loc + ".sources." + item["ref"],
+                        item.get("config", {}),
+                    )
+                    self.require(desc, "retrieve", loc + ".sources")
+                known.add(item["ref"])
+            elif "provider" in item or "config" in item:
+                self.error(
+                    loc + ".sources",
+                    "provider/config are only valid on custom context sources",
+                )
         selected = self.unique(ctx.get("sources", []), "ref", loc + ".sources")
         for name in selected - known:
             self.error(loc + ".sources", f"unresolved context source {name!r}")
@@ -780,19 +867,58 @@ class Validator:
                     "conversation reservation and source quotas exceed budget",
                 )
         dedupe = a.get("dedupe", {})
-        if dedupe.get("strategy") == "semantic":
+        if dedupe.get("strategy") == "semantic" or dedupe.get(
+            "strategy", ""
+        ).startswith("custom:"):
             if not dedupe.get("provider"):
                 self.error(
                     loc + ".assembly.dedupe",
-                    "semantic dedupe requires an explicit provider",
+                    "semantic or custom dedupe requires an explicit provider",
                 )
             else:
-                self.descriptor(
+                desc = self.descriptor(
                     "providers",
                     "dedupe:" + dedupe["provider"],
                     loc + ".assembly.dedupe",
-                    {},
+                    dedupe.get("config", {}),
                 )
+                if (
+                    dedupe["strategy"].startswith("custom:")
+                    and desc
+                    and dedupe["strategy"] not in desc.get("strategies", [])
+                ):
+                    self.error(
+                        loc + ".assembly.dedupe", "unsupported custom dedupe strategy"
+                    )
+        elif "provider" in dedupe or "config" in dedupe:
+            self.error(
+                loc + ".assembly.dedupe",
+                "exact dedupe does not accept provider configuration",
+            )
+        conflict = a.get("conflict", {})
+        if conflict.get("strategy", "").startswith("custom:"):
+            if not conflict.get("provider"):
+                self.error(
+                    loc + ".assembly.conflict",
+                    "custom conflict strategy requires an explicit provider",
+                )
+            else:
+                desc = self.descriptor(
+                    "providers",
+                    "context_conflict:" + conflict["provider"],
+                    loc + ".assembly.conflict",
+                    conflict.get("config", {}),
+                )
+                if desc and conflict["strategy"] not in desc.get("strategies", []):
+                    self.error(
+                        loc + ".assembly.conflict",
+                        "unsupported custom conflict strategy",
+                    )
+        elif "provider" in conflict or "config" in conflict:
+            self.error(
+                loc + ".assembly.conflict",
+                "built-in conflict strategies do not accept provider configuration",
+            )
         if a["on_overflow"] == "compress" and "compression" not in ctx:
             self.error(loc + ".compression", "compress overflow requires a compressor")
         if (

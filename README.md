@@ -10,6 +10,7 @@ an isolated compatibility validator and frozen schemas. See [MIGRATION.md](MIGRA
 
 ```bash
 python -m pip install -r requirements.txt
+python validator/agent_spec_validator.py --strict examples/minimal-agent/agent.yaml
 python validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
 python -m unittest discover -s tests -v
 ```
@@ -34,6 +35,7 @@ implicitly read from an untrusted Agent bundle.
 | `models`, `model` | Model definitions; selection, routing, and request overrides |
 | `harness`, `runtime` | Execution kernel; lifecycle hooks and whole-run limits |
 | `instructions`, `skills`, `tools`, `mcp`, `agents` | Instructions, skills, tool bindings, protocol services, subagents |
+| `io` | Optional business input/output schemas; omission keeps the platform chat contract |
 | `memory`, `rag`, `context` | Memory operations, knowledge access, context assembly and budgets |
 | `guardrails`, `sandbox`, `access` | Runtime policy, isolation requirements, Agent-local access rules |
 | `telemetry` | Traces, metrics, logs, ATIF trajectories, additional audit requirements |
@@ -51,16 +53,27 @@ schema/                     Current modular JSON Schemas
 schema/v1/                  Frozen version-1 schemas, loaded in isolation
 validator/agent_spec_validator.py  CLI and compatibility entry point
 validator/v2_validator.py    Structural, semantic and capability checks
+validator/component_refs.py Explicit component selection and public-input binding
 validator/capabilities.py    Offline reference descriptors
 validator/migrate_spec.py    Conservative, non-overwriting migration CLI
 tests/                      v1 compatibility and v2 cross-contract regression tests
 examples/research-agent/     Complete offline v2 reference bundle
+examples/minimal-agent/      Smallest practical authoring example
+examples/capability-reuse/   Producer, consumer and explicit fixture catalog
 SPEC.md                     Normative v2 contracts
 IMPLEMENTATION.md           Implemented boundaries and proposed runtime interfaces
 MIGRATION.md                Breaking changes and conversion decisions
 ```
 
 `plugin.exports` selects already-declared components for distribution. `uses`
-imports versioned packages. They do not automatically publish, execute, or grant
-permissions. Claude Code / DeepSeek output formats belong to future exporters;
+declares versioned dependencies; a destination slot explicitly selects an export
+with `use: package_alias/kind/name` (or `package_alias/kind` for a singleton).
+Dependencies never activate components implicitly. Public inputs are applied only
+through `plugin.bindings`, and the resolved configuration is validated again.
+The [reuse example](examples/capability-reuse/README.md) demonstrates the complete
+static path. Memory and RAG accept either the existing single configuration or
+an `instances` map; providers and context references are independent per instance.
+
+These declarations do not publish, execute, or grant permissions. Claude Code /
+DeepSeek output formats belong to future exporters;
 the platform's authoring schema is not bound to a third-party plugin manifest.

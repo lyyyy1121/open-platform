@@ -27,7 +27,7 @@
       "description": "Agent image version (SemVer recommended)."
     },
     "uses": {
-      "description": "External Agent Plugins / capability packs merged into this spec before compilation.",
+      "description": "Versioned package dependencies. Components are activated only by explicit use references in their destination slots.",
       "type": "array",
       "items": {
         "type": "object",
@@ -75,40 +75,47 @@
       }
     },
     "harness": {
-      "description": "Execution adapter for this agent. No implicit inheritance. Context assembly and platform lifecycle controls live in context/runtime.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "adapter"
-      ],
-      "properties": {
-        "adapter": {
-          "type": "string",
-          "pattern": "^([a-z0-9][a-z0-9_-]*|(acp|custom):[a-zA-Z0-9_.:-]+)$",
-          "description": "Canonical adapter id: omnigent, claude-sdk, agents-sdk, codex, cursor, antigravity, copilot, pi, <vendor>-native, acp:<slug>, or custom:<dotted>."
-        },
-        "hermetic": {
-          "type": "boolean",
-          "default": true,
-          "description": "When true (default), isolates the harness from host-global skills, MCPs, and user memory (~/.claude, ~/.codex, ambient CLAUDE.md) so runs are reproducible."
-        },
-        "stateless": {
-          "type": "boolean",
-          "default": false,
-          "description": "When true, each invocation runs single-turn without retaining conversation history."
-        },
-        "max_iterations": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 1000,
-          "description": "Maximum internal agent loop iterations per task."
-        },
-        "config": {
+      "oneOf": [
+        {
+          "description": "Execution adapter for this agent. No implicit inheritance. Context assembly and platform lifecycle controls live in context/runtime.",
           "type": "object",
-          "description": "Adapter-specific options validated against the target adapter's config schema.",
-          "additionalProperties": true
+          "additionalProperties": false,
+          "required": [
+            "adapter"
+          ],
+          "properties": {
+            "adapter": {
+              "type": "string",
+              "pattern": "^([a-z0-9][a-z0-9_-]*|(acp|custom):[a-zA-Z0-9_.:-]+)$",
+              "description": "Canonical adapter id: omnigent, claude-sdk, agents-sdk, codex, cursor, antigravity, copilot, pi, <vendor>-native, acp:<slug>, or custom:<dotted>."
+            },
+            "hermetic": {
+              "type": "boolean",
+              "default": true,
+              "description": "When true (default), isolates the harness from host-global skills, MCPs, and user memory (~/.claude, ~/.codex, ambient CLAUDE.md) so runs are reproducible."
+            },
+            "stateless": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, each invocation runs single-turn without retaining conversation history."
+            },
+            "max_iterations": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1000,
+              "description": "Maximum internal agent loop iterations per task."
+            },
+            "config": {
+              "type": "object",
+              "description": "Adapter-specific options validated against the target adapter's config schema.",
+              "additionalProperties": true
+            }
+          }
+        },
+        {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
         }
-      }
+      ]
     },
     "workflow": {
       "description": "Optional graph-level orchestrator across sub-agents (potentially on heterogeneous harnesses) and deterministic tools. Nodes exchange explicit structured outputs/artifacts rather than private harness session state.",
@@ -117,20 +124,27 @@
     "instructions": {
       "oneOf": [
         {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "file"
+              ]
+            }
+          ]
         },
         {
-          "type": "object",
-          "properties": {
-            "file": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "file"
-          ]
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
         }
       ]
     },
@@ -140,12 +154,19 @@
       "items": {
         "oneOf": [
           {
-            "type": "string",
-            "minLength": 1,
-            "description": "Relative path to a skill directory containing SKILL.md."
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "description": "Relative path to a skill directory containing SKILL.md."
+              },
+              {
+                "$ref": "https://agent-spec.dev/schemas/skill.schema.json"
+              }
+            ]
           },
           {
-            "$ref": "https://agent-spec.dev/schemas/skill.schema.json"
+            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
           }
         ]
       }
@@ -157,7 +178,14 @@
         "pattern": "^[a-zA-Z0-9_-]+$"
       },
       "additionalProperties": {
-        "$ref": "https://agent-spec.dev/schemas/mcp.schema.json#/$defs/server"
+        "oneOf": [
+          {
+            "$ref": "https://agent-spec.dev/schemas/mcp.schema.json#/$defs/server"
+          },
+          {
+            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
+          }
+        ]
       }
     },
     "tools": {
@@ -170,21 +198,28 @@
           "items": {
             "oneOf": [
               {
-                "type": "string",
-                "minLength": 1
-              },
-              {
-                "type": "object",
-                "required": [
-                  "name"
-                ],
-                "properties": {
-                  "name": {
+                "oneOf": [
+                  {
                     "type": "string",
                     "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": true
                   }
-                },
-                "additionalProperties": true
+                ]
+              },
+              {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
               }
             ]
           }
@@ -192,7 +227,14 @@
         "functions": {
           "type": "array",
           "items": {
-            "$ref": "https://agent-spec.dev/schemas/function-tool.schema.json"
+            "oneOf": [
+              {
+                "$ref": "https://agent-spec.dev/schemas/function-tool.schema.json"
+              },
+              {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
+              }
+            ]
           }
         },
         "agents": {
@@ -216,21 +258,45 @@
           },
           {
             "$ref": "#"
+          },
+          {
+            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
           }
         ]
       }
     },
     "memory": {
-      "$ref": "https://agent-spec.dev/schemas/memory.schema.json"
+      "oneOf": [
+        {
+          "$ref": "https://agent-spec.dev/schemas/memory.schema.json"
+        },
+        {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
+        }
+      ]
     },
     "rag": {
-      "$ref": "https://agent-spec.dev/schemas/rag.schema.json"
+      "oneOf": [
+        {
+          "$ref": "https://agent-spec.dev/schemas/rag.schema.json"
+        },
+        {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
+        }
+      ]
     },
     "guardrails": {
       "$ref": "https://agent-spec.dev/schemas/guardrails.schema.json"
     },
     "sandbox": {
-      "$ref": "https://agent-spec.dev/schemas/sandbox.schema.json"
+      "oneOf": [
+        {
+          "$ref": "https://agent-spec.dev/schemas/sandbox.schema.json"
+        },
+        {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
+        }
+      ]
     },
     "eval": {
       "oneOf": [
@@ -247,13 +313,23 @@
       "$ref": "https://agent-spec.dev/schemas/runtime.schema.json"
     },
     "context": {
-      "$ref": "https://agent-spec.dev/schemas/context.schema.json"
+      "oneOf": [
+        {
+          "$ref": "https://agent-spec.dev/schemas/context.schema.json"
+        },
+        {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
+        }
+      ]
     },
     "telemetry": {
       "$ref": "https://agent-spec.dev/schemas/telemetry.schema.json"
     },
     "access": {
       "$ref": "https://agent-spec.dev/schemas/access.schema.json"
+    },
+    "io": {
+      "$ref": "https://agent-spec.dev/schemas/io.schema.json"
     }
   },
   "$defs": {
@@ -321,7 +397,7 @@
                   "readonly"
                 ],
                 "default": "shared",
-                "description": "Workspace isolation mode — parallel write branches should set 'worktree' or 'cow_sandbox'."
+                "description": "Workspace isolation mode \u2014 parallel write branches should set 'worktree' or 'cow_sandbox'."
               },
               "when": {
                 "type": "string",

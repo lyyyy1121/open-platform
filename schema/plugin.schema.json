@@ -80,10 +80,34 @@
           "const": true
         },
         "memory": {
-          "const": true
+          "oneOf": [
+            {
+              "const": true
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            }
+          ]
         },
         "rag": {
-          "const": true
+          "oneOf": [
+            {
+              "const": true
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            }
+          ]
         },
         "harness": {
           "const": true
@@ -128,6 +152,12 @@
           "ref",
           "version"
         ]
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/InputBinding"
       }
     }
   },

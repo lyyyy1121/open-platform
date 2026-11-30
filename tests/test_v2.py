@@ -779,6 +779,20 @@ class V2Tests(unittest.TestCase):
                         "required": ["limit"],
                         "additionalProperties": False,
                     },
+                    "components": {
+                        "tools/search": {
+                            **tool(),
+                            "idempotent": True,
+                            "retry": {"max_attempts": 1},
+                        }
+                    },
+                    "bindings": [
+                        {
+                            "input": "limit",
+                            "target": "tools/search",
+                            "path": "/retry/max_attempts",
+                        }
+                    ],
                 }
             },
         }

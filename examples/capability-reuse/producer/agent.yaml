@@ -1,0 +1,33 @@
+spec_version: 2
+name: research-components
+harness:
+  adapter: reference
+memory:
+  provider: builtin
+  store: personal-memory
+  recall:
+    top_k: 5
+runtime:
+  hooks:
+    - id: notify
+      ref: builtin:observe
+      subscribes: [session.end]
+plugin:
+  name: example/research-components
+  version: "1.0.0"
+  exports:
+    memory: true
+    hooks: [notify]
+  inputs:
+    type: object
+    properties:
+      recall_count:
+        type: integer
+        minimum: 1
+        maximum: 20
+        default: 5
+    additionalProperties: false
+  bindings:
+    - input: recall_count
+      target: memory
+      path: /recall/top_k

@@ -19,6 +19,7 @@ No implicit conversion from milliseconds stored as an integer is performed.
 | `runtime`, `context`, `telemetry`, `sandbox` | No Agent-specific override; platform baselines remain in force |
 | `guardrails`, `access` | No additional Agent policy; mandatory tenant policies still apply |
 | `plugin`, `eval`, `workflow` | No export declaration, evaluation, or graph request |
+| `io` | Use the platform's default chat input/output contract |
 
 JSON Schema defaults are annotations. The validator materializes them only in
 present blocks, with explicit nested defaults for routing, memory and context.
@@ -130,6 +131,17 @@ memory and RAG tools must share a collision-safe runtime identity mapping.
 
 ## 5. Memory and knowledge
 
+`memory` and `rag` each accept either their single-instance object or
+`{instances: {<name>: <single-instance-object-or-use>}}`. The two forms cannot be
+mixed. Each named instance independently selects a provider, resource and policy;
+there is no implicit default instance or inheritance between instances. Single
+and named forms receive the same defaults and capability checks.
+
+Single memory tools retain `memory_<operation>` names. Named memory tools use
+`memory_<instance>_<operation>`. RAG uses `knowledge_search`/`knowledge_read` or
+`knowledge_<instance>_search`/`knowledge_<instance>_read`. All generated names are
+checked against explicit tools; collisions fail rather than silently overwrite.
+
 Memory separates `provider`/logical `store`, `recall` mode (auto/tool/hybrid),
 `write` mode (auto_extract/tool/readonly), and exposed model-facing `operations`
 (recall/store/forget). Defaults in an enabled memory block are hybrid recall,
@@ -153,7 +165,12 @@ reading belong to the provider. `mount` selects passive/agentic/hybrid use.
 
 ## 6. Context ownership and budgets
 
-Context sources reference memory, rag.<source>, history, or tool_results. They
+Context sources reference memory, rag.<source>, history, or tool_results. Named
+instances use memory.<instance> and rag.<instance>.<source>; the shorthand is not
+an alias for a named instance. An additional independent source uses a nonempty
+`custom:<name>` ref, provider and optional config. Its trusted provider descriptor
+is keyed `context_source:<provider>` and must support retrieve. Built-in source
+references cannot carry replacement provider/config fields. Sources
 must not redefine retrieval endpoints/credentials. Retrieval adapters produce
 entries; context controls admission, allocation, deduplication and compression.
 Platform-visible entries include stable identity, source, timestamps, provenance,
@@ -317,23 +334,105 @@ or merges a change; release decisions remain a separate platform operation.
 `plugin` remains the Agent's export declaration: package name/version, metadata,
 exports, typed inputs, explicit resource files and versioned dependencies.
 Exports reference already-declared skills/tools/MCP/subagents/policies/hooks or
-whole singleton blocks; definitions are not duplicated. Unselected capabilities
+whole singleton blocks; memory/rag may instead export a list of named instances.
+Definitions are not duplicated. Unselected capabilities
 remain private. Packaging follows declared dependencies; prose/code dependencies
 that cannot be resolved statically must be declared explicitly. Credentials,
 session histories and stored memory are not implicitly bundled.
 
 `uses` declares ref/version, optional integrity/namespace and typed `with` inputs.
-Components resolve into package-qualified names; ambiguous collisions fail.
-Singleton exports never silently replace the importing Agent's execution settings.
+It makes exports available but activates none. `as` supplies an identifier
+namespace; without it, the last ref segment must itself be a valid identifier.
+Duplicate namespaces fail. A trusted catalog resolves the exact requested version
+and optional digest; it currently represents one resolved version per package ref.
+
+### Explicit component selection
+
+Supported destination slots accept `{use: <alias>/<kind>[/<export-name>]}` instead
+of an inline definition. A selection cannot also contain provider/config/overrides:
+the inline and selected forms are mutually exclusive. No dictionary merging or
+implicit precedence is defined. Destinations are instructions, harness, context,
+sandbox, memory/rag (whole block or individual instance), skills[], tools.functions[],
+tools.builtins[], mcp.<local-name>, runtime.hooks[], guardrails.policies[] and agents[].
+The selected kind and final definition must match the destination schema.
+
+For example, `memory: {use: research/memory}` selects a whole export;
+`memory.instances.personal: {use: research/memory/user}` selects one named instance;
+`runtime.hooks: [{use: research/hooks/notify, as: finished}]` selects and renames a Hook.
+For inline named list items, optional `as` changes only the local name/id, retaining
+the referenced implementation. Builtins have no separate local-alias field;
+MCP and named memory/RAG instances get local names from their destination map key.
+Duplicate mounted names fail. Exported names must match their source identities.
+
+Catalog package descriptors add `components`, a map keyed by kind or kind/name,
+alongside exports, inputs_schema and bindings. Entries contain self-contained native
+definitions. Selected components are copied, parameterized, inserted and revalidated
+for both structure and cross-slot/capability constraints. Missing definitions are
+unverified and fail strict validation; unknown/private exports or wrong kinds fail.
+Metadata does not execute or attest an implementation.
+
+This static path accepts inline, self-contained components. Package-relative files,
+nested `use` selections and nested package imports require future bundle resolution
+and are rejected when selected. They must never resolve against the consumer's root.
+Local file-based definitions and package resource declarations remain available to
+authors, but this validator does not fetch or materialize those exported resources.
+
+### Public parameter bindings
+
+`plugin.inputs` declares an object JSON Schema with named properties; undeclared
+inputs are rejected. `additionalProperties` is false when omitted and cannot be
+enabled. `plugin.bindings[]` contains `{input, target, path}`. Target is an exported
+kind or kind/name; path is a JSON Pointer to an existing field of that component.
+For example, `{input: recall_count, target: memory, path: /recall/top_k}` connects a
+public integer input to the memory setting. No string interpolation or expression
+evaluation is performed.
+
+Each declared input needs at least one binding. Defaults on top-level input
+properties are copied, then explicit `uses.with` values take precedence; the result
+must satisfy the input schema. Missing optional inputs retain the component's base
+value. Required inputs without defaults must be supplied by consumers. Authoring
+validation permits unsupplied required inputs, but checks declarations and defaults.
+
+Bindings replace existing values only, including canonical array indices; they
+cannot create paths, append entries or overlap another binding's destination.
+Private exports, unknown inputs and missing destination fields fail. Structural
+identity, implementation selection, credential references, nested plugin/import
+declarations and I/O/tool schemas are protected, including replacement of an
+ancestor object that would change them. Provider-owned config data is typed by the
+provider schema. Both input values and resulting component settings are validated;
+a declared string input cannot populate an integer destination. Admission still
+authorizes every resulting resource and operation independently of these bindings.
+
 The builder generates a manifest from the source, and release tooling produces
 immutable versioned artifacts. Target exporters produce Claude Code/DeepSeek/etc.
 formats and reject unsupported translations. Packaging, fetching, execution and
 publishing are future services; static catalog descriptors do not download code.
 
-## 12. Validation boundaries
+## 12. Extension points and Agent I/O
+
+Core behavior enums (e.g. deny precedence or failure handling) remain closed.
+Compression, deduplication and conflict resolution additionally accept
+`custom:<strategy>` with an explicit provider. Catalog providers use the
+compression:, dedupe: or context_conflict: prefix and must list the exact strategy
+in their strategies metadata. Configurations validate against config_schema;
+unknown providers are unverified, unsupported strategies fail, and unnamespaced
+typos do not become extensions. Built-in exact dedupe and conflict strategies do
+not accept unused provider/config fields. Implementing a new strategy is outside
+the validator; registering its metadata need not change the core schema.
+
+`io.input_schema` and `io.output_schema` optionally describe business JSON values.
+Each is an embedded JSON Schema (object or boolean), checked structurally. Absent
+directions retain the platform chat contract; no implicit text/object conversion
+is defined. These schemas describe invocation inputs and final Agent output, not
+individual model responses or tool envelopes. A future runtime validates business
+input before Agent execution and final output before reporting success. Setting
+model response_format alone does not fulfill the Agent output contract. An I/O
+contract does not authorize its input to change Agent configuration or credentials.
+
+## 13. Validation boundaries
 
 1. Structural: versioned JSON Schema, types, enums, embedded schemas and units.
-2. Semantic: references, resource containment/cycles, default normalization,
+2. Semantic: explicit package selection/input binding, references, resource containment/cycles, default normalization,
    model fallback and context budgets, operation consistency, gates and variants.
 3. Capability: supplied trusted implementation descriptors, configuration schemas,
    events, supported parameters, signals, strategies and isolation features.

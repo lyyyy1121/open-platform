@@ -6,53 +6,60 @@
     "hooks": {
       "type": "array",
       "items": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
-          },
-          "ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "subscribes": {
-            "type": "array",
-            "items": {
-              "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Event"
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "subscribes": {
+                "type": "array",
+                "items": {
+                  "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Event"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "mode": {
+                "enum": [
+                  "observe",
+                  "transform"
+                ],
+                "default": "observe"
+              },
+              "priority": {
+                "type": "integer",
+                "default": 0
+              },
+              "timeout": {
+                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
+                "default": "5s"
+              },
+              "on_error": {
+                "enum": [
+                  "fail",
+                  "continue"
+                ],
+                "default": "fail"
+              },
+              "config": {
+                "type": "object"
+              }
             },
-            "minItems": 1,
-            "uniqueItems": true
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "ref"
+            ]
           },
-          "mode": {
-            "enum": [
-              "observe",
-              "transform"
-            ],
-            "default": "observe"
-          },
-          "priority": {
-            "type": "integer",
-            "default": 0
-          },
-          "timeout": {
-            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration",
-            "default": "5s"
-          },
-          "on_error": {
-            "enum": [
-              "fail",
-              "continue"
-            ],
-            "default": "fail"
-          },
-          "config": {
-            "type": "object"
+          {
+            "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/ComponentUse"
           }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "ref"
         ]
       }
     },

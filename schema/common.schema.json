@@ -85,6 +85,44 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^(session\\.(start|end|error)|turn\\.(start|end)|user\\.prompt|model\\.(pre|post)|tool\\.(pre|post)(:[a-zA-Z0-9_./-]+)?)$"
+    },
+    "ComponentUse": {
+      "type": "object",
+      "properties": {
+        "use": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+/[a-z]+(?:/[a-zA-Z0-9_.-]+)?$"
+        },
+        "as": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "use"
+      ]
+    },
+    "InputBinding": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^[a-z]+(?:/[a-zA-Z0-9_.-]+)?$"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/(?:[^~/]|~[01])+(?:/(?:[^~/]|~[01])+)*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "target",
+        "path"
+      ]
     }
   }
 }
