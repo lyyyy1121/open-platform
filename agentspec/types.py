@@ -25,6 +25,7 @@ class HarnessCapabilities:
     native_plugin_format: str | None = None  # claude-plugin | codex-plugin | pi-package | dsh-bundle
     min_recommended_version: str | None = None
     trace_fidelity: str = "bridged_events"  # full_whitebox | bridged_events | tui_observed
+    supports_native_sandbox: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class FunctionToolPlan:
     url: str | None = None
     timeout: int | None = None
     origin_plugin: str = "@self"
+    source_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +178,7 @@ class AgentPlan:
     trace_fidelity: str
     degradation_warnings: tuple[str, ...] = ()
     exports: dict[str, Any] = field(default_factory=dict)
+    deferred_features: tuple[str, ...] = ()
 
     @property
     def requires_runtime_bridge(self) -> bool:

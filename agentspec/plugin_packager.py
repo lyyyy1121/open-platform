@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml  # type: ignore
 
+from .adapters.base import copy_skill_resources
 from .compiler import canonicalize_adapter
 from .diagnostics import DiagnosticReport, satisfies_semver
 from .loader import PluginResolver
@@ -67,7 +68,7 @@ def export_plugin_for_target(
     rep = DiagnosticReport()
     resolver = PluginResolver(metadata_only=True)
     pkg = resolver.resolve_mount(plugin_dir.name, plugin_dir.parent, str(plugin_dir), rep)
-    if pkg is None:
+    if pkg is None or rep.errors:
         raise ValueError(f"Failed to load plugin at {plugin_dir}: {[e.message for e in rep.errors]}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -77,6 +78,7 @@ def export_plugin_for_target(
     for sk in pkg.skills:
         sdir = out_dir / "skills" / sk.name
         sdir.mkdir(parents=True, exist_ok=True)
+        copy_skill_resources(sk.source_dir, sdir)
         if sk.source_dir and (sk.source_dir / "SKILL.md").is_file():
             shutil.copy2(sk.source_dir / "SKILL.md", sdir / "SKILL.md")
         else:

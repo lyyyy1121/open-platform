@@ -311,7 +311,7 @@ class AgentSpecV01Tests(unittest.TestCase):
 
             # 4. Exercise real generated `claude_hook_shim.py` subprocess against live `HarnessBridge`
             ge = GuardrailEngine(plan.policies, plan.labels)
-            bridge = HarnessBridge(plan, ge)
+            bridge = HarnessBridge(plan, ge, mock_execution=True)
             bridge.start()
             try:
                 shim = work_dir / "hooks" / "claude_hook_shim.py"

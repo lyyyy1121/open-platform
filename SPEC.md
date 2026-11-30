@@ -160,3 +160,45 @@ Agent 能力。不存在或已被排除的组件不能导出；至少选择一�
 编译器将已校验声明保存到 AgentPlan.exports。该字段不改变运行权限，不复制记忆
 数据或凭据，不生成制品、不发布插件；后续导出器负责资源根、依赖和凭据引用处理。
 原有 build-plugin 的插件目录输入方式保持不变。其他能力缺口见 CONTRACT_GAPS.md。
+
+### 4.7 声明、执行支持与失败语义
+
+本规范区分两个检查阶段。`validate --strict` 检查 Schema、参数、依赖和引用；
+`validate --strict --execution` 还检查当前执行实现。待实现的声明可以用于描述
+Agent，但不得在 `run` 中静默忽略。`run` 在启动 CLI 前执行能力准入；`build`
+对不支持的声明输出预览及 `execution-status.json`，返回非零且禁止预览脚本启动。
+真实执行失败、超时、工具不存在或实现不存在都不能返回模拟成功。
+
+| 字段/契约 | 当前明确语义 |
+|---|---|
+| `model` / `models.default` | 一个默认模型。只写后者时成为默认；同时写必须完全一致。 |
+| `harness.adapter` | 必须已注册。省略时使用继承值或根默认 omnigent；默认不代表存在真实执行器。 |
+| `harness.timeout` | 单次 Harness CLI 子进程的秒数上限；不是整个平台作业或 Python callable 的总期限。 |
+| `harness.max_iterations/retry/compaction/config` | 保留声明，当前缺少统一执行保证，显式提供时真实运行拒绝；不虚构限额。 |
+| `harness.stateless` | 为 true 时不传前轮文本、重置会话护栏状态；否则同一 Runtime 实例保留回合文本。持久化会话存储另行实现。 |
+| `plugins.dependencies` | 对匹配且启用后的完整集合检查；缺失、未指定可核对版本或版本不匹配报错，与数组顺序无关。一个包 id 只挂载一次。 |
+| 插件相对 callable / Skill 资源 | callable 相对于所属包根解析；构建和插件导出保留 Skill 附属文件，拒绝越界资源。 |
+| `memory.provider/scopes/config` | 内置只提供 per_session 内存库。同一个 Runtime 的多轮共享它；其他配置须显式绑定 Provider，没有 mem0 等隐式降级。 |
+| `memory.write_policy: readonly` | 不暴露写/删工具，直接调用也拒绝；auto_inject 模式不开放记忆工具。 |
+| `rag.provider` | 真实运行须绑定检索实现；示意检索仅用于显式 mock。绑定方负责配置、身份作用域和 ACL，不声称仅传 principal 就已授权。 |
+| `guardrails` | 声明式 redirect 先收敛，再对最终参数执行策略；原参数上的 deny/ask 不能被改写解除。非收敛改写拒绝。function 只在最终参数上执行一次，不支持返回 redirect。所有阶段的异常都阻断。 |
+| `guardrails` 未实现动作 | prompt judge、人工审批恢复、invoke_action、自省及未接入的 LLM 阶段不得默认放行；真实运行报告不支持，直接求值时也阻断。 |
+| `tools.functions` | 本地 Python server callable 可执行；参数在执行前和改写后均校验。HTTP/client/command 完整绑定及 builtin 注册尚未完成，调用报错。显式 mock 不执行宿主 callable。 |
+| `sandbox` / MCP gateway | 当前缺少对应后端，真实运行拒绝；不把 container 转成 workspace-write，也不把路由到网关的 MCP 悄悄丢弃。 |
+| `trajectory.record` | 是允许记录的类别集合；省略为全部，空数组无内容/指标。父轨迹选择与脱敏同样约束嵌入子轨迹。 |
+| `trajectory.sink/path` | 当前支持 file（JSON）与 jsonl（单行完整轨迹快照）；path 相对运行目录且不可越界，同会话更新快照。zstd/otel 明确拒绝。 |
+
+配置选择能力与后端注册是不同契约。插件包版本、参数 Schema、能力要求及引用在
+编译阶段检查；Provider 的实例构造、持久化、凭据和远端访问仍由后续平台实现。
+`exports` 目前仅覆盖已有便携组件；模型/上下文/沙箱策略的通用组件引用、Agent
+制品生成及发布仍未实现，不能用既有插件格式转换命令冒充。
+
+模型路由、上下文预算、观测/审计、授权及评测扩展不因运行后端未实现而取消设计。
+后续扩展沿用本编译器和版本体系，先定义可校验的声明，再声明执行支持；不另起
+与 `plugins`、`hooks` 重复的导入及事件体系。
+
+Bridge 的工具护栏单元测试不证明厂商 CLI 的原生工具都经过 Hook。当前 CLI
+适配器声明工具阶段护栏时，真实执行准入仍拒绝，直到完成端到端拦截验证；
+request/response 的宿主检查保持可用。MCP 工具白名单目前仅有 Codex 投影，
+空列表保持“无工具”；其他适配器不得忽略白名单后启动。未解析或未验摘要的
+插件即使非 strict 模式可供查看，也不可进入真实运行。

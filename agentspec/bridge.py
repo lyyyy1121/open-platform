@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import hashlib
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+from referencing import Registry
 import json
 import secrets
 import subprocess
@@ -68,12 +74,22 @@ class HarnessBridge:
         rag_provider: LocalCorpusRagProvider | None = None,
         subagent_runner: Callable[[str, str], tuple[str, dict[str, Any]]] | None = None,
         principal: str | None = None,
+        mock_execution: bool = False,
     ) -> None:
         self.plan = plan
         self.guardrails = guardrails
-        self.memory = memory_provider or (InMemoryStoreProvider() if plan.memory else None)
-        self.rag = rag_provider or (
-            LocalCorpusRagProvider(list(plan.rag.get("sources") or [])) if plan.rag else None
+        self._mock_execution = mock_execution
+        if not mock_execution:
+            if any(m.via_gateway for m in plan.mcp_servers):
+                raise ValueError("external MCP gateway forwarding is not implemented")
+            if plan.memory and memory_provider is None:
+                if plan.memory.get("provider") != "builtin" or plan.memory.get("config") or plan.memory.get("scopes", ["per_session"]) != ["per_session"]:
+                    raise ValueError("configured memory provider/scope requires an explicit provider binding")
+            if plan.rag and rag_provider is None:
+                raise ValueError("configured RAG requires an explicit provider binding")
+        self.memory = memory_provider if memory_provider is not None else (InMemoryStoreProvider() if plan.memory else None)
+        self.rag = rag_provider if rag_provider is not None else (
+            LocalCorpusRagProvider(list(plan.rag.get("sources") or [])) if plan.rag and mock_execution else None
         )
         self._subagent_runner = subagent_runner
         self._principal = principal
@@ -129,6 +145,7 @@ class HarnessBridge:
                 self.wfile.write(raw)
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -197,62 +214,96 @@ class HarnessBridge:
                         "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
                     }
                 )
+        if self.plan.memory and self.plan.memory.get("write_policy") == "readonly":
+            tools = [t for t in tools if t["name"] not in {"memory_store", "memory_forget"}]
         return tools
 
     def call_tool(self, name: str, args: dict[str, Any]) -> tuple[PolicyDecision, Any, dict[str, Any] | None]:
         """Gate tool call through GuardrailEngine, execute, and gate tool result."""
+        schema = next((t["inputSchema"] for t in self.tool_schemas() if t["name"] == name), None)
+        if schema is None:
+            return PolicyDecision(action="deny", reason="Tool is not available"), {"error": "Tool is not available"}, None
+        try:
+            Draft202012Validator.check_schema(schema)
+            Draft202012Validator(schema, registry=Registry()).validate(args)
+        except Exception:
+            return PolicyDecision(action="deny", reason="Invalid tool arguments"), {"error": "Invalid tool arguments"}, None
         pre = self.guardrails.evaluate("tool_call", tool_name=name, args=args)
         self.audit_log.append({"phase": "tool_call", "tool": name, "decision": pre.action, "args": args})
         if pre.action in ("deny", "ask"):
             return pre, {"error": pre.reason or f"Blocked by policy ({pre.action})"}, None
 
         effective_args = pre.updated_args if (pre.action == "redirect" and pre.updated_args) else dict(args)
+        try:
+            Draft202012Validator(schema, registry=Registry()).validate(effective_args)
+        except Exception:
+            return PolicyDecision(action="deny", reason="Invalid redirected arguments"), {"error": "Invalid redirected arguments"}, None
         child_traj: dict[str, Any] | None = None
 
-        # Dispatch
-        if name == "memory_recall" and self.memory:
-            output: Any = self.memory.recall(str(effective_args.get("query", "")), top_k=int((self.plan.memory or {}).get("top_k", 5)))
-        elif name == "memory_store" and self.memory:
-            output = self.memory.store(str(effective_args.get("content", "")))
-        elif name == "memory_forget" and self.memory:
-            output = self.memory.forget(str(effective_args.get("query", "")))
-        elif name == "knowledge_search" and self.rag:
-            output = self.rag.retrieve(
-                str(effective_args.get("query", "")),
-                principal=self._principal,
-                top_k=int((self.plan.rag or {}).get("top_k", 8)),
-            )
-        elif name == "knowledge_read" and self.rag:
-            output = self.rag.retrieve(str(effective_args.get("source", "")), principal=self._principal, top_k=1)
-        elif any(d.name == name and d.strategy == "runtime_bridge" for d in self.plan.delegations):
-            if self._subagent_runner is not None:
-                summary, child_traj = self._subagent_runner(name, str(effective_args.get("task", "")))
-                output = summary
+        try:
+            # Dispatch
+            if name == "memory_recall" and self.memory:
+                output: Any = self.memory.recall(str(effective_args.get("query", "")), top_k=int((self.plan.memory or {}).get("top_k", 5)))
+            elif name == "memory_store" and self.memory:
+                output = self.memory.store(str(effective_args.get("content", "")))
+            elif name == "memory_forget" and self.memory:
+                output = self.memory.forget(str(effective_args.get("query", "")))
+            elif name == "knowledge_search" and self.rag:
+                output = self.rag.retrieve(
+                    str(effective_args.get("query", "")),
+                    principal=self._principal,
+                    top_k=int((self.plan.rag or {}).get("top_k", 8)),
+                )
+            elif name == "knowledge_read" and self.rag:
+                output = self.rag.retrieve(str(effective_args.get("source", "")), principal=self._principal, top_k=1)
+            elif any(d.name == name and d.strategy == "runtime_bridge" for d in self.plan.delegations):
+                if self._subagent_runner is not None:
+                    summary, child_traj = self._subagent_runner(name, str(effective_args.get("task", "")))
+                    output = summary
+                else:
+                    raise ValueError("sub-agent runner is not bound")
             else:
-                output = f"[sub-agent {name} completed]"
-        else:
-            output = self._execute_function_or_builtin(name, effective_args)
+                output = self._execute_function_or_builtin(name, effective_args)
+
+        except Exception as exc:
+            failure = PolicyDecision(action="deny", reason=f"Tool execution failed ({type(exc).__name__})")
+            return failure, {"error": failure.reason}, child_traj
 
         post = self.guardrails.evaluate("tool_result", tool_name=name, args=effective_args, result=output)
-        if post.action == "deny":
+        if post.action not in ("allow",):
             return post, {"error": post.reason or "Tool output suppressed by policy"}, child_traj
         return pre, output, child_traj
 
     def _execute_function_or_builtin(self, name: str, args: dict[str, Any]) -> Any:
-        for fn in self.plan.functions:
-            if fn.name == name:
-                if fn.runtime == "command" and fn.command:
-                    res = subprocess.run([fn.command, *fn.args], capture_output=True, text=True, timeout=fn.timeout or 30, check=False)  # noqa: S603
-                    return {"returncode": res.returncode, "stdout": res.stdout.strip(), "stderr": res.stderr.strip()}
-                if fn.runtime == "server" and fn.callable_ref and not fn.callable_ref.startswith("./"):
-                    mod_name, _, attr = fn.callable_ref.rpartition(".")
-                    try:
-                        mod = importlib.import_module(mod_name)
-                        return getattr(mod, attr)(**args)
-                    except ModuleNotFoundError:
-                        return {"tool": name, "effective_args": args, "status": "simulated_ok"}
-                return {"tool": name, "effective_args": args, "status": "ok"}
-        return {"builtin": name, "effective_args": args, "status": "ok"}
+        if self._mock_execution:
+            return {"tool": name, "status": "mock", "effective_args": args}
+        fn = next((f for f in self.plan.functions if f.name == name), None)
+        if fn is None:
+            raise ValueError("builtin executor is not registered")
+        if fn.timeout is not None:
+            raise ValueError("callable timeout requires an isolated worker")
+        if fn.runtime != "server" or not fn.callable_ref:
+            raise ValueError("tool runtime is not implemented")
+        if fn.callable_ref.startswith(("./", "../")):
+            rel, sep, attr = fn.callable_ref.partition(":")
+            if not sep or fn.source_root is None:
+                raise ValueError("file callable requires an owning package and symbol")
+            root = fn.source_root.resolve()
+            path = (root / rel).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                raise ValueError("invalid callable path")
+            module_name = "_agentspec_tool_" + hashlib.sha256(str(path).encode()).hexdigest()[:16]
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            if spec is None or spec.loader is None:
+                raise ValueError("cannot load callable")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        else:
+            mod_name, sep, attr = fn.callable_ref.rpartition(".")
+            if not sep:
+                raise ValueError("invalid callable reference")
+            mod = importlib.import_module(mod_name)
+        return getattr(mod, attr)(**args)
 
     def handle_mcp_rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         rpc_id = req.get("id")

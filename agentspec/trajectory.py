@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import re
@@ -15,8 +16,9 @@ from .types import AgentPlan, ExecutorEvent
 class ATIFEmitter:
     """Buffers streaming `ExecutorEvent`s into an ATIF v1.8 Trajectory document."""
 
-    def __init__(self, plan: AgentPlan, session_id: str | None = None) -> None:
+    def __init__(self, plan: AgentPlan, session_id: str | None = None, *, mock_execution: bool = False) -> None:
         self._plan = plan
+        self._mock_execution = mock_execution
         self.session_id = session_id or f"sess-{uuid.uuid4().hex[:12]}"
         self.trajectory_id = f"traj-{uuid.uuid4().hex[:12]}"
         self._redact_res = [re.compile(p) for p in (plan.trajectory.get("redact") or ())]
@@ -109,6 +111,7 @@ class ATIFEmitter:
         extra: dict[str, Any] = {
             "fidelity": self._plan.trace_fidelity,
             "harness": self._plan.adapter_id,
+            "execution_mode": "mock" if self._mock_execution else "live",
         }
         if self._plan.degradation_warnings:
             extra["warnings"] = list(self._plan.degradation_warnings)
@@ -131,6 +134,49 @@ class ATIFEmitter:
         }
         if self._subagent_trajectories:
             doc["subagent_trajectories"] = self._subagent_trajectories
+        return self._apply_record_policy(self._scrub(copy.deepcopy(doc)))
+
+    def _apply_record_policy(self, doc: dict[str, Any]) -> dict[str, Any]:
+        if "record" not in self._plan.trajectory:
+            return doc
+        record = set(self._plan.trajectory["record"])
+        steps = []
+        for original in doc.get("steps", []):
+            step = dict(original)
+            if "steps" not in record:
+                step.pop("message", None)
+            for selector, field in (("reasoning_content", "reasoning_content"), ("tool_calls", "tool_calls"),
+                                    ("observations", "observation"), ("metrics", "metrics")):
+                if selector not in record:
+                    step.pop(field, None)
+            if "subagent_trajectories" not in record:
+                for observation in step.get("observation", {}).get("results", []):
+                    observation.pop("subagent_trajectory_ref", None)
+            if "steps" in record or any(k in step for k in ("reasoning_content", "tool_calls", "observation", "metrics")):
+                step["step_id"] = len(steps) + 1
+                steps.append(step)
+        doc["steps"] = steps
+        if "metrics" not in record:
+            doc.pop("final_metrics", None)
+        if "subagent_trajectories" not in record:
+            doc.pop("subagent_trajectories", None)
+        else:
+            for child in doc.get("subagent_trajectories", []):
+                self._apply_record_policy(child)
+        return doc
+
+    def write(self, stage_dir: Path) -> dict[str, Any]:
+        sink = self._plan.trajectory.get("sink", "jsonl")
+        if sink not in ("file", "jsonl"):
+            raise ValueError(f"trajectory sink {sink!r} is not implemented")
+        relative = Path(self._plan.trajectory.get("path") or ("trajectory.atif.jsonl" if sink == "jsonl" else "trajectory.atif.json"))
+        root = stage_dir.resolve()
+        path = (root / relative).resolve()
+        if relative.is_absolute() or not path.is_relative_to(root):
+            raise ValueError("trajectory.path must stay inside the run directory")
+        doc = self.build_document()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2 if sink == "file" else None) + "\n", encoding="utf-8")
         return doc
 
     def flush(self, out_path: Path | None = None) -> dict[str, Any]:

@@ -7,6 +7,12 @@
 以及 [仍缺少的能力与本次范围](CONTRACT_GAPS.md)。`exports` 目前仅声明和校验导出范围，
 不执行发布；现有 `build-plugin` 仍使用插件目录。
 
+**规格合法不等于当前后端可执行。** `validate --strict` 检查声明和引用；增加
+`--execution` 检查当前实现是否支持这些声明。缺少沙箱、网关、Provider、提示词
+裁判等执行能力时，真实运行明确拒绝。`build` 可以生成预览目录，但会返回非零
+状态，写出 `execution-status.json` 并禁用预览启动脚本，不把未实现能力映射成较弱行为。
+模拟运行必须显式使用 `--mock-llm`，轨迹标记为 mock；它不证明真实厂商 CLI 已联调。
+
 ## 目录结构
 
 ```text
@@ -55,8 +61,11 @@ PYTHONPATH=. python3 -m agentspec list-plugins examples/plugins --harness claude
 # 4. 将插件一键打包转换为 Claude Code (.claude-plugin)、Codex 或 DeepSeek Harness 格式
 PYTHONPATH=. python3 -m agentspec build-plugin examples/plugins/git-safety-mod --target all --out /tmp/exported-plugins
 
-# 5. 将同一份 agent.yaml 生成四个目标 Harness 的原生可运行目录
+# 5. 生成四个目标的配置预览；此示例含未实现契约，预期返回非零并列出限制
 PYTHONPATH=. python3 -m agentspec build examples/code-guardian/agent.yaml --target all --out /tmp/agentspec-out
+
+# 检查当前运行时的能力缺口（此完整规格示例预期报告未支持项）
+PYTHONPATH=. python3 -m agentspec validate --strict --execution examples/code-guardian/agent.yaml
 
 # 6. 运行回归测试
 PYTHONPATH=. python3 -m unittest discover -s tests -v

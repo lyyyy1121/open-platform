@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import json
 import sys
 from pathlib import Path
 
+from .execution import ExecutionUnsupported, execution_issues, require_execution
 from .compiler import SpecCompiler, canonicalize_adapter
 from .plugin_packager import export_plugin_for_target, query_compatible_plugins
 from .registry import HarnessRegistry
@@ -17,6 +19,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     reg = HarnessRegistry()
     compiler = SpecCompiler(reg.capabilities_map())
     _plan, report = compiler.compile_file(args.spec, harness_override=args.harness)
+    if _plan is not None and getattr(args, "execution", False):
+        for issue in execution_issues(_plan):
+            report.error("E_EXECUTION_UNSUPPORTED", "execution", issue)
     report.render(strict=args.strict, fmt=args.format)
     return 0 if report.is_valid(strict=args.strict) else 1
 
@@ -57,6 +62,11 @@ def cmd_build(args: argparse.Namespace) -> int:
             continue
         target_dir = out_base / target if args.target == "all" else out_base
         staged = reg.get(target).stage(plan, target_dir)
+        status_file = staged.bundle_dir / "execution-status.json"
+        issues = json.loads(status_file.read_text(encoding="utf-8"))["issues"] if status_file.is_file() else execution_issues(plan)
+        if issues:
+            exit_code = 1
+            print(f"[{target}] PREVIEW ONLY: " + "; ".join(issues), file=sys.stderr)
         print(f"[{target}] Emitted {len(staged.generated_files)} files -> {staged.bundle_dir}")
         for gf in staged.generated_files:
             print(f"    - {gf.relative_to(staged.bundle_dir)}")
@@ -70,18 +80,46 @@ def _adapt_model_compatible_harness_check(_spec: Path, target: str) -> str:
 def cmd_run(args: argparse.Namespace) -> int:
     reg = HarnessRegistry()
     compiler = SpecCompiler(reg.capabilities_map())
-    probes = {t: reg.get(t).probe_host() for t in reg.capabilities_map()} if not args.mock_llm else None
-    plan, report = compiler.compile_file(args.spec, harness_override=args.harness, host_probes=probes)
+    plan, report = compiler.compile_file(args.spec, harness_override=args.harness)
     if plan is None or not report.is_valid(strict=args.strict):
         report.render(strict=args.strict)
         return 1
+
+    if not args.mock_llm:
+        try:
+            require_execution(plan)
+        except ExecutionUnsupported as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        adapters = {plan.adapter_id}
+        pending = list(plan.sub_agents.values())
+        while pending:
+            child = pending.pop()
+            adapters.add(child.adapter_id)
+            pending.extend(child.sub_agents.values())
+        probes = {target: reg.get(target).probe_host() for target in adapters}
+        for target, probe in probes.items():
+            if probe.status != "ready":
+                print(f"Harness {target!r} is not ready: {probe.status}", file=sys.stderr)
+                return 2
+        plan, report = compiler.compile_file(args.spec, harness_override=args.harness, host_probes=probes)
+        if plan is None or not report.is_valid(strict=args.strict):
+            report.render(strict=args.strict)
+            return 1
 
     runner = (
         WorkflowRuntime(plan, reg, work_dir=args.work_dir, mock_llm=args.mock_llm)
         if plan.workflow is not None
         else SingleAgentRuntime(plan, reg, work_dir=args.work_dir, mock_llm=args.mock_llm)
     )
-    result = runner.run_turn(args.prompt)
+    try:
+        result = runner.run_turn(args.prompt)
+    except ExecutionUnsupported as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"Execution failed ({type(exc).__name__}); no successful result was produced", file=sys.stderr)
+        return 2
     if args.format == "json":
         print(
             json.dumps(
@@ -103,7 +141,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"Staged Dir: {result.staged_dir}")
         print(f"Fidelity  : {result.trajectory['extra']['fidelity']}")
         print(f"Response  : {result.response_text}")
-        print(f"ATIF Steps: {len(result.trajectory['steps'])} (saved to {result.staged_dir / 'trajectory.atif.json'})")
+        print(f"ATIF Steps: {len(result.trajectory['steps'])}")
     return 1 if result.blocked else 0
 
 
@@ -132,6 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--harness", help="Override `harness.adapter` during validation.")
     p_val.add_argument("--strict", action="store_true", help="Treat degradation warnings as errors.")
     p_val.add_argument("--format", choices=["text", "json"], default="text")
+    p_val.add_argument("--execution", action="store_true", help="Also check whether the current runtime implements every declared contract.")
     p_val.set_defaults(func=cmd_validate)
 
     p_doc = sub.add_parser("doctor", help="Probe host CLIs (claude, codex, pi, dsh) and verify plugin SemVer compatibility.")

@@ -223,7 +223,9 @@ class SpecCompiler:
         harness_block = dict(spec.get("harness") or {})
         raw_adapter = harness_override or harness_block.get("adapter") or inherited_harness or "omnigent"
         adapter_id = canonicalize_adapter(str(raw_adapter))
-        caps = self._resolve_capabilities(adapter_id)
+        caps = self._caps.get(adapter_id)
+        if caps is None:
+            report.error("E_HARNESS_UNREGISTERED", f"{prefix}harness.adapter", f"adapter {adapter_id!r} is not registered")
         plugin_only = bool(harness_block.get("plugin_only", False))
 
         # Enterprise `plugin_only` check against `@self` inline capability blocks
@@ -240,7 +242,7 @@ class SpecCompiler:
 
         # ── Pass 2: Resolve `plugins:` stack + `@self` overlay & Compatibility ──
         active_plugins: list[LoadedPluginPackage] = []
-        seen_plugin_versions: dict[str, tuple[str | None, str]] = {}
+        unimplemented_controls: list[str] = []
         degradation_warnings: list[str] = []
 
         for idx, pm in enumerate(spec.get("plugins") or []):
@@ -265,28 +267,29 @@ class SpecCompiler:
             if len(report.errors) > before:
                 continue
 
-            # Check diamond dependency conflicts
-            for dep_name, dep_range in pkg.dependencies.items():
-                if dep_name in seen_plugin_versions and seen_plugin_versions[dep_name][0]:
-                    existing_ver, existing_owner = seen_plugin_versions[dep_name]
-                    if existing_ver and not satisfies_semver(existing_ver, dep_range):
-                        report.error(
-                            "E_PLUGIN_DEP_CONFLICT",
-                            ploc,
-                            f"plugin dependency conflict on {dep_name!r}",
-                            expected=f"{dep_name} {dep_range} (required by {pkg.plugin_id})",
-                            actual=f"{dep_name}@{existing_ver} (loaded by {existing_owner})",
-                            impact="Conflicting versions of the same plugin cannot share one agent tool namespace.",
-                            remediations=(f"Align `{dep_name}` to a mutually compatible version.",),
-                            provenance=(pkg.plugin_id,),
-                        )
-            seen_plugin_versions[pkg.plugin_id] = (pkg.version, ploc)
-
             # Check plugin <-> harness family compatibility (`compatibility.harnesses` / `native_ecosystem`)
             if not self._check_plugin_harness_match(pkg, adapter_id, caps, host_probes, ploc, report, degradation_warnings):
                 continue
 
+            if pkg.root_dir is None:
+                unimplemented_controls.append(f"plugins.{pkg.plugin_id}.resolution")
+            if isinstance(pm, dict) and pm.get("integrity"):
+                unimplemented_controls.append(f"plugins.{pkg.plugin_id}.integrity")
             active_plugins.append(pkg)
+
+        # Resolve the active stack first: dependencies must not depend on mount order.
+        by_id: dict[str, LoadedPluginPackage] = {}
+        for pkg in active_plugins:
+            if pkg.plugin_id in by_id:
+                report.error("E_DUPLICATE_PLUGIN", f"{prefix}plugins", f"duplicate plugin id {pkg.plugin_id!r}; mount once and select its components")
+            by_id[pkg.plugin_id] = pkg
+        for pkg in active_plugins:
+            for dep_name, dep_range in pkg.dependencies.items():
+                dependency = by_id.get(dep_name)
+                if dependency is None:
+                    report.error("E_PLUGIN_DEP_MISSING", f"{prefix}plugins", f"{pkg.plugin_id!r} requires active plugin {dep_name!r}")
+                elif not dependency.version or not satisfies_semver(dependency.version, dep_range):
+                    report.error("E_PLUGIN_DEP_CONFLICT", f"{prefix}plugins", f"{pkg.plugin_id!r} requires {dep_name!r} {dep_range}; resolved version does not satisfy it")
 
         # Build `@self` overlay layer from inline blocks
         self_pkg = self._build_self_overlay(spec, root, prefix, report)
@@ -418,6 +421,7 @@ class SpecCompiler:
                     report.error("E_DUPLICATE_TOOL", f"{prefix}tools.builtins", f"duplicate builtin tool {bobj['name']!r}")
                 builtins_merged[bobj["name"]] = (bobj, pkg.plugin_id)
             for fn in tblock.get("functions") or []:
+                unimplemented_controls.extend(f"tools.{fn['name']}.{k}" for k in ("retry", "x-vendor") if k in fn)
                 fname = fn["name"]
                 if fname in functions_merged and not can_override:
                     report.error("E_DUPLICATE_TOOL", f"{prefix}tools.functions", f"duplicate function tool {fname!r}")
@@ -432,6 +436,7 @@ class SpecCompiler:
                     url=fn.get("url"),
                     timeout=fn.get("timeout"),
                     origin_plugin=pkg.plugin_id,
+                    source_root=pkg.root_dir,
                 )
             for d in tblock.get("agents") or []:
                 delegations_raw.append((d, pkg.plugin_id))
@@ -447,6 +452,7 @@ class SpecCompiler:
                 for lk, lv in (pkg.guardrails.get("labels") or {}).items():
                     labels_merged[lk] = dict(lv)
                 for pol in pkg.guardrails.get("policies") or []:
+                    unimplemented_controls.extend(f"guardrails.{pol['name']}.{k}" for k in ("timeout", "ask_timeout", "config") if k in pol)
                     enf = dict(pol.get("enforce") or {})
                     cond_norm: dict[str, list[str]] = {}
                     for ck, cv in (pol.get("condition") or {}).items():
@@ -494,9 +500,9 @@ class SpecCompiler:
             if fname in seen_tools:
                 report.error("E_TOOL_COLLISION", f"{prefix}tools.functions", f"tool {fname!r} collides with {seen_tools[fname]}")
             seen_tools[fname] = "tools.functions"
-            if fplan.callable_ref and fplan.callable_ref.startswith(("./", "../")) and root is not None:
+            if fplan.callable_ref and fplan.callable_ref.startswith(("./", "../")) and fplan.source_root is not None:
                 fpart = fplan.callable_ref.split(":", 1)[0]
-                tfile = resolve_contained_path(root, fpart, f"{prefix}tools.functions[{fname!r}].callable", report)
+                tfile = resolve_contained_path(fplan.source_root, fpart, f"{prefix}tools.functions[{fname!r}].callable", report)
                 if tfile is not None and not tfile.is_file():
                     report.error("E_CALLABLE_NOT_FOUND", f"{prefix}tools.functions[{fname!r}].callable", f"callable file not found: {fpart!r}")
 
@@ -594,7 +600,14 @@ class SpecCompiler:
         if default_model is not None:
             model_pool["default"] = default_model
         for mk, mv in (spec.get("models") or {}).items():
+            if mk == "default":
+                if default_model is None:
+                    default_model = dict(mv)
+                elif dict(mv) != default_model:
+                    report.error("E_MODEL_DEFAULT_CONFLICT", f"{prefix}models.default", "model and models.default must describe the same model")
             model_pool[mk] = dict(mv)
+        if default_model is not None:
+            model_pool["default"] = default_model
 
         self._validate_models_and_capabilities(
             default_model, model_pool, policies_compiled, labels_merged, has_ask_guardrail, adapter_id, caps, prefix, report
@@ -629,6 +642,12 @@ class SpecCompiler:
                 "guardrails": bool(policies_compiled or labels_merged)}, f"{prefix}exports", report)
             if policies_compiled or labels_merged:
                 exports["guardrails"] = True
+        for idx, pattern in enumerate((spec.get("trajectory") or {}).get("redact") or []):
+            try:
+                re.compile(pattern)
+            except re.error:
+                report.error("E_REDACTION_PATTERN", f"{prefix}trajectory.redact[{idx}]", "invalid regular expression")
+
         return AgentPlan(
             spec_version=str(spec.get("spec_version", SPEC_VERSION)),
             name=str(spec["name"]),
@@ -668,6 +687,11 @@ class SpecCompiler:
             trace_fidelity=caps.trace_fidelity if caps else "bridged_events",
             degradation_warnings=tuple(degradation_warnings),
             exports=exports,
+            deferred_features=tuple(
+                [f"harness.{k}" for k in ("max_iterations", "compaction", "retry", "config") if k in harness_block]
+                + [f"model.{k}" for k in (default_model or {}) if k not in ("name",) and not (k == "reasoning_effort" and adapter_id == "codex")]
+                + unimplemented_controls
+            ),
         )
 
     def _build_self_overlay(
@@ -769,7 +793,7 @@ class SpecCompiler:
                     or (req_cap == "mcp_sse" and "sse" in caps.mcp_transports)
                     or (req_cap == "ask_elicitation" and caps.supports_ask_elicitation)
                     or (req_cap == "llm_phase_hooks" and caps.supports_llm_phase_hooks)
-                    or (req_cap == "native_sandbox")
+                    or (req_cap == "native_sandbox" and caps.supports_native_sandbox)
                 )
                 if not supported:
                     report.error(

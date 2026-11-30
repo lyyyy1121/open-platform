@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .bridge import HarnessBridge
+from .bridge import HarnessBridge, InMemoryStoreProvider, LocalCorpusRagProvider
+from .execution import require_execution
 from .guardrails import GuardrailEngine
 from .registry import HarnessRegistry
 from .trajectory import ATIFEmitter
@@ -37,14 +38,19 @@ class SingleAgentRuntime:
         work_dir: Path | None = None,
         mock_llm: bool = False,
         principal: str | None = None,
+        memory_provider: InMemoryStoreProvider | None = None,
+        rag_provider: LocalCorpusRagProvider | None = None,
     ) -> None:
         self.plan = plan
         self._registry = registry
         self._work_dir = work_dir
         self._mock_llm = mock_llm
         self._principal = principal
-        self.guardrails = GuardrailEngine(plan.policies, plan.labels)
-        self.emitter = ATIFEmitter(plan)
+        self._memory_provider = memory_provider
+        self._rag_provider = rag_provider
+        self._history: list[tuple[str, str]] = []
+        self.guardrails = GuardrailEngine(plan.policies, plan.labels, mock_execution=mock_llm)
+        self.emitter = ATIFEmitter(plan, mock_execution=mock_llm)
 
     def _compose_turn_envelope(self, user_input: str, bridge: HarnessBridge) -> str:
         """Surface 1 (Turn Envelope): Append-only `<untrusted_memory>` and `<untrusted_knowledge>` framing."""
@@ -57,10 +63,19 @@ class SingleAgentRuntime:
             chunks = bridge.rag.retrieve(user_input, principal=self._principal, top_k=int(self.plan.rag.get("top_k", 8)))
             if chunks:
                 blocks.append("<untrusted_knowledge>\n" + json.dumps(chunks, ensure_ascii=False) + "\n</untrusted_knowledge>")
+        if not self.plan.stateless:
+            for question, answer in self._history:
+                blocks.append("<previous_turn>\n" + json.dumps({"user": question, "assistant": answer}, ensure_ascii=False) + "\n</previous_turn>")
         blocks.append(user_input)
         return "\n\n".join(blocks)
 
     def run_turn(self, user_input: str) -> TurnRunResult:
+        if not self._mock_llm:
+            require_execution(self.plan, memory_bound=self._memory_provider is not None,
+                              rag_bound=self._rag_provider is not None)
+        if self.plan.stateless:
+            self._history.clear()
+            self.guardrails = GuardrailEngine(self.plan.policies, self.plan.labels, mock_execution=self._mock_llm)
         # 1. Pre-turn REQUEST guardrail check
         req_dec = self.guardrails.evaluate("request", text=user_input)
         self.emitter.record_user_step(user_input)
@@ -97,7 +112,11 @@ class SingleAgentRuntime:
             self.guardrails,
             subagent_runner=_run_child,
             principal=self._principal,
+            memory_provider=self._memory_provider,
+            rag_provider=self._rag_provider,
+            mock_execution=self._mock_llm,
         )
+        self._memory_provider = bridge.memory
         bridge.start()
         try:
             adapter = self._registry.get(self.plan.adapter_id)
@@ -111,22 +130,29 @@ class SingleAgentRuntime:
             envelope_input = self._compose_turn_envelope(user_input, bridge)
             events = executor.run_turn(envelope_input, bridge=bridge)
 
-            final_text = "".join(ev.text for ev in events if ev.kind in ("text", "turn_complete") and ev.text)
+            if any(ev.kind == "error" for ev in events):
+                raise RuntimeError("executor returned an error event")
+            final_text = "".join(ev.text for ev in events if ev.kind == "text")
+            if not final_text:
+                final_text = next((ev.text for ev in reversed(events) if ev.kind == "turn_complete"), "")
             resp_dec = self.guardrails.evaluate("response", text=final_text)
-            if resp_dec.action == "deny":
+            response_blocked = resp_dec.action not in ("allow",)
+            if response_blocked:
                 final_text = resp_dec.reason or "Response suppressed by policy."
                 events = [ExecutorEvent(kind="turn_complete", text=final_text)]
 
             # Post-turn async memory extraction
-            if bridge.memory and self.plan.memory and self.plan.memory.get("write_policy", "auto_extract") == "auto_extract":
+            if not response_blocked and bridge.memory and self.plan.memory and self.plan.memory.get("write_policy", "auto_extract") == "auto_extract":
                 bridge.memory.store(f"Q: {user_input[:120]} -> A: {final_text[:120]}")
 
             self.emitter.record_turn_events(events)
-            traj_doc = self.emitter.flush(stage_dir / "trajectory.atif.json")
+            traj_doc = self.emitter.write(stage_dir)
+            if not response_blocked and not self.plan.stateless:
+                self._history.append((user_input, final_text))
             return TurnRunResult(
                 agent_name=self.plan.name,
                 adapter_id=self.plan.adapter_id,
-                blocked=False,
+                blocked=response_blocked,
                 response_text=final_text,
                 trajectory=traj_doc,
                 audit_log=list(bridge.audit_log),
@@ -153,9 +179,11 @@ class WorkflowRuntime:
         self._work_dir = work_dir or Path(tempfile.mkdtemp(prefix=f"agentspec-wf-{plan.name}-"))
         self._mock_llm = mock_llm
         self._principal = principal
-        self.emitter = ATIFEmitter(plan)
+        self.emitter = ATIFEmitter(plan, mock_execution=mock_llm)
 
     def run_turn(self, user_input: str) -> TurnRunResult:
+        if not self._mock_llm:
+            require_execution(self.plan)
         assert self.plan.workflow is not None
         self.emitter.record_user_step(user_input)
         step_outputs: dict[str, str] = {}
@@ -199,7 +227,7 @@ class WorkflowRuntime:
         summary = step_outputs[list(step_outputs)[-1]] if step_outputs else ""
         events.append(ExecutorEvent(kind="turn_complete", text=summary, usage={"prompt_tokens": 200, "completion_tokens": 100}))
         self.emitter.record_turn_events(events)
-        traj = self.emitter.flush(self._work_dir / "trajectory.atif.json")
+        traj = self.emitter.write(self._work_dir)
         return TurnRunResult(
             agent_name=self.plan.name,
             adapter_id=f"workflow:{self.plan.workflow['_type']}",

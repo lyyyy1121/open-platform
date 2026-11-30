@@ -1,5 +1,10 @@
 # 多 Harness 适配实现与兼容性验证文档（v0.1）
 
+> 当前实现边界：本文中的架构和厂商适配描述不能作为全部能力已实现的证明。
+> 规格验证与执行准入已分离，支持情况以 `validate --execution`、`SPEC.md` 4.7
+> 和 `CONTRACT_GAPS.md` 为准。回环/模拟测试不代表真实厂商 CLI 联调；缺失后端
+> 的配置会被真实运行拒绝，构建仅输出预览。
+
 本文档记录 `agent-spec` v0.1 对 **Claude Code、OpenAI Codex、Pi、DeepSeek Harness** 四个底座的适配映射关系、插件版本兼容机制及实测验证结果。
 
 ---

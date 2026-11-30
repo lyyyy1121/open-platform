@@ -43,7 +43,7 @@
     },
 
     "models": {
-      "description": "Named model pool for multi-model routing (`workflow`, `guardrails`, `eval`). Key 'default' implicitly aliases `model`.",
+      "description": "Named model pool for multi-model routing (`workflow`, `guardrails`, `eval`). Key 'default' aliases `model`: conflicting definitions are rejected; if model is absent, models.default supplies it.",
       "type": "object",
       "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
       "additionalProperties": { "$ref": "#/$defs/ModelSpec" }
@@ -53,7 +53,6 @@
       "description": "Node-level execution kernel. When combined with top-level `workflow`, acts as the default inherited harness for sub-agents that omit `harness`.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["adapter"],
       "properties": {
         "adapter": {
           "type": "string",
@@ -75,8 +74,8 @@
           "default": false,
           "description": "Single-turn mode without cross-turn history retention."
         },
-        "timeout": { "type": "integer", "minimum": 1, "default": 3600 },
-        "max_iterations": { "type": "integer", "minimum": 1, "default": 1000 },
+        "timeout": { "type": "integer", "minimum": 1, "default": 3600, "description": "Maximum seconds for one harness CLI subprocess; not a global job or host-callable deadline." },
+        "max_iterations": { "type": "integer", "minimum": 1, "description": "Declared loop limit; current adapters reject execution when supplied because this bound is not enforced." },
         "retry": { "$ref": "#/$defs/RetryPolicy" },
         "compaction": {
           "type": "object",
