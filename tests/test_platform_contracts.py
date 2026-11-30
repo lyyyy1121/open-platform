@@ -18,18 +18,15 @@ from agentspec.registry import HarnessRegistry
 
 def evaluation():
     return {
-        "definition_id": "quality",
-        "definition_version": "1",
-        "benchmark": {"id": "questions", "version": "1", "task_type": "qa"},
-        "metrics": [
+        "dataset": "cases.jsonl",
+        "evaluators": [
             {
-                "metric_id": "correct",
-                "direction": "higher",
-                "aggregation": "mean",
-                "scorer": "exact_match",
+                "name": "correct",
+                "type": "custom",
+                "callable": "scorers.correct",
+                "min_score": 0.9,
             }
         ],
-        "correctness": {"method": "reference", "reference_field": "expected"},
     }
 
 
@@ -39,11 +36,7 @@ def experiment():
             {"name": "a", "config": {"instructions": "concise"}},
             {"name": "b", "config": {"instructions": "detailed"}},
         ],
-        "assignment": {"mode": "paired", "seed": 42},
-        "sample_size": 100,
         "metrics": ["correct"],
-        "significance": {"method": "bootstrap", "alpha": 0.05},
-        "decision_rule": "manual",
     }
 
 
@@ -53,6 +46,7 @@ class PlatformContractTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.registry = HarnessRegistry()
+        (self.root / "cases.jsonl").write_text("{}\n", encoding="utf-8")
 
     def compile(self, catalog=None, **fields):
         spec = {
@@ -413,31 +407,22 @@ class PlatformContractTests(unittest.TestCase):
             }
         )
 
-    def test_filters_buffer_output_and_reference_policy_artifacts(self):
-        (self.root / "rules/tests").mkdir(parents=True)
-        (self.root / "rules/rules.yaml").write_text("rules: []\n", encoding="utf-8")
-        manifest = {
-            "spec_version": "0.1",
-            "kind": "policy-package",
-            "name": "rules",
-            "version": "1.0.0",
-            "rules": "rules.yaml",
-            "tests": "tests",
-        }
-        (self.root / "rules/policy.yaml").write_text(
-            yaml.safe_dump(manifest), encoding="utf-8"
-        )
+    def test_filters_keep_implementation_options_out_of_shared_policy(self):
         guards = {
-            "filters": [{"filter_id": "pii", "stage_scope": "output"}],
+            "filters": [
+                {
+                    "filter_id": "pii",
+                    "stage_scope": "output",
+                    "config": {"chunk_size": 200},
+                }
+            ],
             "filter_policy": {
                 "categories": {"pii": {"action": "redact"}},
                 "critical_categories": ["pii"],
                 "streaming": {"stream_first": False},
             },
-            "policy": {"package": "./rules/policy.yaml", "version": "1.0.0"},
         }
-        plan = self.valid(guardrails=guards)
-        self.assertEqual(plan.guardrail_extensions["policy"], guards["policy"])
+        self.valid(guardrails=guards)
         bad = copy.deepcopy(guards)
         bad["filter_policy"]["streaming"]["stream_first"] = True
         self.invalid("E_FILTER_STREAMING", guardrails=bad)
@@ -445,13 +430,11 @@ class PlatformContractTests(unittest.TestCase):
         bad["filter_policy"]["critical_categories"] = ["missing"]
         self.invalid("E_FILTER_CATEGORY", guardrails=bad)
         bad = copy.deepcopy(guards)
-        bad["policy"]["publish"] = {"require_tests_pass": False}
-        self.invalid(guardrails=bad)
-        manifest["signature"] = "sha256:not-a-signature"
-        (self.root / "rules/policy.yaml").write_text(
-            yaml.safe_dump(manifest), encoding="utf-8"
+        bad["filter_policy"]["streaming"]["parallel"] = True
+        self.invalid("E_SCHEMA_INVALID", guardrails=bad)
+        self.invalid(
+            "E_SCHEMA_INVALID", guardrails={**guards, "policy": {"package": "rules"}}
         )
-        self.invalid(guardrails=guards)
 
     def test_identity_requests_do_not_grant_permissions_or_configure_iam(self):
         permission = {
@@ -473,39 +456,41 @@ class PlatformContractTests(unittest.TestCase):
             identity={"permissions": {"require": [{**permission, "effect": "allow"}]}}
         )
 
-    def test_eval_new_contract_preserves_quality_cost_and_efficiency_gates(self):
+    def test_eval_extends_existing_evaluators_and_gates(self):
         ev = evaluation()
         ev.update(
-            robustness={"repeats": 3, "perturbations": ["tool_failure"]},
-            efficiency={"p95": "8s", "token_limit": 1000},
-            gates={"min_pass_rate": 0.9, "max_cost_usd": 1.5},
+            robustness={"repeats": 3},
+            gates={
+                "min_pass_rate": 0.9,
+                "max_cost_usd": 1.5,
+                "max_p95_latency_s": 8,
+                "token_limit": 1000,
+            },
         )
+        ev["evaluators"][0].update(timeout="30s", aggregation="mean")
         self.assertEqual(self.valid(eval=ev).eval_spec, ev)
         bad = copy.deepcopy(ev)
-        bad["metrics"] *= 2
-        self.invalid("E_EVAL_METRIC", eval=bad)
+        bad["evaluators"] *= 2
+        self.invalid("E_DUPLICATE_EVALUATOR", eval=bad)
         bad = copy.deepcopy(ev)
-        bad["correctness"] = {"method": "llm_judge"}
-        self.invalid("E_EVAL_CORRECTNESS", eval=bad)
-        bad = copy.deepcopy(ev)
-        bad["correctness"] = {
-            "method": "llm_judge",
-            "judge": {"model": "missing", "rubric": "score"},
-        }
+        bad["evaluators"] = [{"name": "judge", "type": "llm_rubric"}]
+        self.invalid("E_EVAL_CONFIG", eval=bad)
+        bad["evaluators"][0].update(rubric="score", model="missing")
         self.invalid("E_UNRESOLVED_MODEL", eval=bad)
-        bad = copy.deepcopy(ev)
-        bad["gates"]["max_p95_latency_s"] = 8
-        self.invalid("E_EVAL_CONFLICT", eval=bad)
 
-    def test_legacy_eval_remains_valid_but_cannot_mix_scoring_contracts(self):
-        (self.root / "cases.jsonl").write_text("{}\n", encoding="utf-8")
-        legacy = {
-            "dataset": "cases.jsonl",
-            "evaluators": [{"name": "check", "type": "trajectory_match"}],
-            "gates": {"max_cost_usd": 1},
-        }
-        self.valid(eval=legacy)
-        self.invalid("E_EVAL_CONFLICT", eval={**legacy, **evaluation()})
+    def test_eval_has_one_scoring_language(self):
+        ev = evaluation()
+        self.valid(eval=ev)
+        self.invalid(
+            "E_SCHEMA_INVALID", eval={**ev, "correctness": {"method": "reference"}}
+        )
+        self.invalid(
+            "E_SCHEMA_INVALID",
+            eval={
+                **ev,
+                "benchmark": {"id": "cases", "version": "1", "task_type": "qa"},
+            },
+        )
 
     def test_experiments_are_validated_against_agent_and_metrics(self):
         ev = {**evaluation(), "experiments": experiment()}
@@ -516,8 +501,6 @@ class PlatformContractTests(unittest.TestCase):
         bad = copy.deepcopy(ev)
         bad["experiments"]["variants"][1]["config"]["harness"] = {"timeout": 3}
         self.valid(eval=bad)
-        bad["experiments"]["single_factor"] = True
-        self.invalid("E_EXPERIMENT_FACTOR", eval=bad)
         bad = copy.deepcopy(ev)
         bad["experiments"]["variants"][1]["config"] = {"prompt": "not an Agent field"}
         self.invalid("E_EXPERIMENT_CONFIG", eval=bad)
@@ -528,24 +511,17 @@ class PlatformContractTests(unittest.TestCase):
             }
         self.invalid("E_SCHEMA_INVALID", eval=bad)
 
-    def test_experiment_assignment_and_statistical_methods(self):
+    def test_comparison_does_not_configure_statistics_or_release(self):
         ev = {**evaluation(), "experiments": experiment()}
-        ev["experiments"]["assignment"] = {"mode": "random", "ratios": [0.5, 0.5]}
         self.valid(eval=ev)
-        bad = copy.deepcopy(ev)
-        bad["experiments"]["assignment"]["ratios"] = [0.4, 0.4]
-        self.invalid("E_EXPERIMENT_ASSIGNMENT", eval=bad)
-        bad = copy.deepcopy(ev)
-        bad["experiments"]["significance"] = {"method": "bayesian", "alpha": 0.05}
-        self.invalid("E_EXPERIMENT_SIGNIFICANCE", eval=bad)
-        ev["experiments"]["significance"] = {
-            "method": "bayesian",
-            "posterior_probability": 0.95,
-        }
-        self.valid(eval=ev)
-        bad = copy.deepcopy(ev)
-        bad["experiments"]["guardrails"] = [{"metric": "correct", "min": 1, "max": 0}]
-        self.invalid("E_EXPERIMENT_GATE", eval=bad)
+        for extra in (
+            {"significance": {"method": "bootstrap", "alpha": 0.05}},
+            {"decision_rule": "ship_if_significant_and_guardrails_pass"},
+        ):
+            self.invalid(
+                "E_SCHEMA_INVALID",
+                eval={**ev, "experiments": {**experiment(), **extra}},
+            )
 
     def test_external_eval_file_is_validated(self):
         p = self.root / "eval.yaml"
@@ -645,8 +621,9 @@ class PlatformContractTests(unittest.TestCase):
         self.invalid(
             model={"name": "openai/a", "modelParams": {"temperature": float("nan")}}
         )
-        self.invalid("E_DURATION", eval={**evaluation(), "efficiency": {"p95": "0s"}})
-        self.invalid("E_DURATION", eval={**evaluation(), "scorer": {"timeout": "0ms"}})
+        ev = evaluation()
+        ev["evaluators"][0]["timeout"] = "0ms"
+        self.invalid("E_DURATION", eval=ev)
         self.invalid(
             "E_SANDBOX_DISABLED", sandbox={"type": "none", "template": "python"}
         )
@@ -667,19 +644,6 @@ class PlatformContractTests(unittest.TestCase):
         self.valid(
             plugins=["./pack"], eval={**evaluation(), "experiments": experiment()}
         )
-
-    def test_fixed_assignment_requires_existing_contained_file(self):
-        ev = {**evaluation(), "experiments": experiment()}
-        ev["experiments"]["assignment"] = {
-            "mode": "fixed",
-            "ratios": [0.5, 0.5],
-            "assignment_file": "assignment.jsonl",
-        }
-        self.invalid("E_EXPERIMENT_ASSIGNMENT_FILE", eval=ev)
-        (self.root / "assignment.jsonl").write_text("{}\n", encoding="utf-8")
-        self.valid(eval=ev)
-        ev["experiments"]["assignment"]["assignment_file"] = "../outside.jsonl"
-        self.invalid("E_PATH_ESCAPE", eval=ev)
 
     def test_eval_attachment_does_not_block_normal_agent_run(self):
         plan = self.valid(

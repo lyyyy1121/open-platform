@@ -566,14 +566,14 @@ def validate_eval(
     def error(code, path, message):
         report.error(code, prefix + "eval." + path, message)
 
-    for block, key in (("efficiency", "p95"), ("scorer", "timeout")):
-        if key in evaluation.get(block, {}):
+    for index, evaluator in enumerate(evaluation["evaluators"]):
+        if "timeout" in evaluator:
             try:
-                seconds(evaluation[block][key])
+                seconds(evaluator["timeout"])
             except ValueError:
                 error(
                     "E_DURATION",
-                    block + "." + key,
+                    f"evaluators[{index}].timeout",
                     "duration must be finite and positive",
                 )
     for name in evaluation.get("matrix", {}).get("models", []):
@@ -581,64 +581,16 @@ def validate_eval(
             error(
                 "E_UNRESOLVED_MODEL", "matrix.models", "unknown matrix model reference"
             )
-    if ("benchmark" in evaluation and "dataset" in evaluation) or (
-        "evaluators" in evaluation
-        and any(k in evaluation for k in ("metrics", "correctness", "scorer"))
-    ):
-        error(
-            "E_EVAL_CONFLICT",
-            "",
-            "do not mix legacy dataset/evaluators with the new benchmark/scoring contract",
-        )
-    if "p95" in evaluation.get(
-        "efficiency", {}
-    ) and "max_p95_latency_s" in evaluation.get("gates", {}):
-        error("E_EVAL_CONFLICT", "efficiency", "latency threshold has two owners")
-    metrics = evaluation.get("metrics", [])
-    ids = [m["metric_id"] for m in metrics]
-    if len(ids) != len(set(ids)):
-        error("E_EVAL_METRIC", "metrics", "metric ids must be unique")
-    correctness = evaluation.get("correctness", {})
-    method = correctness.get("method")
-    required = {
-        "reference": "reference_field",
-        "assertions": "assertions",
-        "llm_judge": "judge",
-    }.get(method)
-    if required and not correctness.get(required):
-        error("E_EVAL_CORRECTNESS", "correctness", f"{method} requires {required}")
-    if any(m.get("requires_reference") for m in metrics) and not correctness.get(
-        "reference_field"
-    ):
-        error(
-            "E_EVAL_REFERENCE",
-            "correctness.reference_field",
-            "reference-dependent metrics need a reference field",
-        )
-    judge = correctness.get("judge", {}).get("model")
-    if judge and judge not in valid_models and "/" not in judge:
-        error(
-            "E_UNRESOLVED_MODEL",
-            "correctness.judge.model",
-            "unknown judge model reference",
-        )
-    if correctness.get("pass_rule") == "weighted" and any(
-        "weight" not in m for m in metrics
-    ):
-        error(
-            "E_EVAL_WEIGHT",
-            "metrics",
-            "weighted scoring requires a weight on every metric",
-        )
+
     experiment = evaluation.get("experiments")
     if not experiment:
         return
-    selected = experiment["metrics"]
-    if not set(selected).issubset(ids):
+    names = {e["name"] for e in evaluation["evaluators"]}
+    if not set(experiment.get("metrics", [])).issubset(names):
         error(
             "E_EXPERIMENT_METRIC",
             "experiments.metrics",
-            "experiment metrics must be declared by eval.metrics",
+            "comparison metrics must name declared evaluators",
         )
     variants = experiment["variants"]
     if len({v["name"] for v in variants}) != len(variants):
@@ -647,33 +599,7 @@ def validate_eval(
             "experiments.variants",
             "variant names must be unique",
         )
-
-    def flatten(value, path=()):
-        if isinstance(value, dict) and value:
-            return {
-                k: v
-                for key, item in value.items()
-                for k, v in flatten(item, (*path, key)).items()
-            }
-        return {path: value}
-
-    flattened = [flatten(v["config"]) for v in variants]
-    keys = set().union(*(set(v) for v in flattened))
-    missing = object()
-    changed = [
-        key
-        for key in keys
-        if any(
-            v.get(key, missing) != flattened[0].get(key, missing) for v in flattened[1:]
-        )
-    ]
-    if experiment.get("single_factor", False) and len(changed) != 1:
-        error(
-            "E_EXPERIMENT_FACTOR",
-            "experiments.variants",
-            "single-factor experiment requires exactly one varying configuration path",
-        )
-    for i, variant in enumerate(variants):
+    for index, variant in enumerate(variants):
         if not set(variant["config"]).issubset(
             {
                 "instructions",
@@ -690,61 +616,8 @@ def validate_eval(
         ):
             error(
                 "E_EXPERIMENT_CONFIG",
-                f"experiments.variants[{i}].config",
+                f"experiments.variants[{index}].config",
                 "variant may only overlay Agent behavior fields; use instructions, not prompt",
             )
         elif variant_check:
-            variant_check(variant["config"], i)
-    assignment = experiment["assignment"]
-    ratios = assignment.get("ratios", [])
-    if assignment["mode"] == "paired":
-        if ratios:
-            error(
-                "E_EXPERIMENT_ASSIGNMENT",
-                "experiments.assignment",
-                "paired variants use the same cases and do not split ratios",
-            )
-    elif assignment["mode"] != "fixed" or ratios:
-        if len(ratios) != len(variants) or not math.isclose(
-            sum(ratios), 1, abs_tol=1e-9
-        ):
-            error(
-                "E_EXPERIMENT_ASSIGNMENT",
-                "experiments.assignment.ratios",
-                "one positive ratio per variant must sum to 1",
-            )
-    if assignment["mode"] == "stratified" and not assignment.get("strata"):
-        error(
-            "E_EXPERIMENT_ASSIGNMENT",
-            "experiments.assignment",
-            "stratified assignment requires strata",
-        )
-    if assignment["mode"] == "fixed" and not assignment.get("assignment_file"):
-        error(
-            "E_EXPERIMENT_ASSIGNMENT",
-            "experiments.assignment",
-            "fixed assignment requires assignment_file",
-        )
-    significance = experiment["significance"]
-    if significance["method"] == "bayesian":
-        if "alpha" in significance or "posterior_probability" not in significance:
-            error(
-                "E_EXPERIMENT_SIGNIFICANCE",
-                "experiments.significance",
-                "Bayesian decisions require posterior_probability, not alpha",
-            )
-    elif "alpha" not in significance or "posterior_probability" in significance:
-        error(
-            "E_EXPERIMENT_SIGNIFICANCE",
-            "experiments.significance",
-            "frequentist decisions require alpha",
-        )
-    for gate in experiment.get("guardrails", []):
-        if gate["metric"] not in ids or gate.get("min", -math.inf) > gate.get(
-            "max", math.inf
-        ):
-            error(
-                "E_EXPERIMENT_GATE",
-                "experiments.guardrails",
-                "gate needs a declared metric and ordered min/max",
-            )
+            variant_check(variant["config"], index)

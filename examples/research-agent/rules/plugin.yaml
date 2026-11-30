@@ -1,0 +1,17 @@
+spec_version: '0.1'
+name: research-rules
+version: 1.0.0
+guardrails:
+  policies:
+  - name: bound_arxiv_batch_size
+    type: rule
+    'on':
+    - tool_call:arxiv_search
+    check:
+      lang: cel
+      expr: has(args.max_results) && args.max_results > 25
+    enforce:
+      action: redirect
+      params:
+        max_results: 25
+      reason: Cap single arxiv query batch size to 25 papers.

@@ -224,14 +224,14 @@ Agent YAML 描述行为、能力需求与逻辑资源引用。部署连接、人
 | 观测 | telemetry 观测需求、配置 profile 引用、附加审计事件 |
 | 记忆 | memory.provider/store、Agent 读写策略；开发者管理授权在平台 |
 | 沙箱 | sandbox 的提供者/模板引用、运行资源请求与局部限制 |
-| 护栏 | guardrails 的过滤器/规则包引用及处理策略 |
+| 护栏 | guardrails 的过滤器及处理策略；规则通过现有 Plugin 分发 |
 | 身份 | identity 仅供 Agent 声明运行身份引用和所需权限，不可由 Plugin 或 exports 携带 |
 | 评测/实验 | eval 可选附件，实验和运行权限分开，不自动发布 |
 
 时长为正数字符串，如 500ms/5s/2m/4h/30d，百分比带 %，token 数为整数。
 各能力保留自己的选择字段，参数和组合复用现有 Plugin 机制（第 6 节）。
 声明不会触发下载、连接、秘密读取或代码加载。完整示例在 examples/research-agent，评测与规则包
-分别位于 evaluation.yaml 和 rules/policy.yaml。
+分别位于 evaluation.yaml 和 rules/plugin.yaml。
 
 ### 5.1 模型参数与模型路由
 
@@ -310,6 +310,13 @@ return_original/passthrough 不绕过最终预算检查；受保护内容自身�
 context 与 harness.compaction 不能同时管理历史。语义去重、压缩、检索实际执行
 由未来上下文服务实现，声明合法不代表这些算法已经接入。
 
+上下文结果接入规则（后端实现必须遵守，当前只定义契约）：
+
+- sources 显式列出的来源均为本次组装依赖。超时、访问被拒绝或返回格式错误使本次组装失败，不能当作空检索结果继续。成功返回空列表是合法结果；本阶段不增加可选来源/静默降级开关。
+- ACL 和敏感级别过滤先于去重、冲突处理、压缩和模型输入。来源适配器提供可信的 metadata.sensitivity，取 public/internal/confidential；缺失或无法识别的条目不进入上下文，不从正文推断标签。被过滤后无条目属于成功的空结果。
+- 条目来源由适配器按已选来源填写；不得让正文自报更高可信度。引用、来源及访问标签在转换和压缩后必须保持关联。
+- conflict.strategy:newest 使用来源提供的 metadata.updated_at（RFC3339，按绝对时间比较）；缺失、无效或相同则退回 mark，不能以检索时间冒充更新时间。source_priority 同优先级也退回 mark。此处的冲突策略只处理已识别冲突，不承诺自动判断事实真伪。
+
 ### 5.4 telemetry：需求与采集基础设施分离
 
 profile 是观测配置的字符串标识，平台决定它实际使用哪些 Collector、导出器和存储。
@@ -360,33 +367,36 @@ network 与旧 allow_network/egress_rules 互斥。总运行时长统一在 runt
 每日命令/CPU 配额、资源档供给、实际地址检查和端口鉴权属于平台，不放进 Agent。
 省略局部限制不表示无限，实际执行同时受平台上限约束。
 
-### 5.7 guardrails：执行策略与制品发布分离
+### 5.7 guardrails：过滤策略与规则复用
 
 filters[] 必填 filter_id 和 stage_scope（input/output），可选 config 和 name。
-filter_id 选择实现；name 标识实例，同一实现可以带不同参数使用多次。存在 name 时
-以 name 为合并键，否则以 filter_id+stage_scope 为键。跨包重复必须显式 override，
-单包内重复报错。平台接入时核对过滤器是否支持所请求阶段。
+filter_id 选择实现，name 标识实例。合并时优先使用 name，否则使用
+filter_id+stage_scope；单包内重复报错，跨包重复需显式 override。新增项追加，
+覆盖项保留原有位置；按合并后的列表顺序，选择当前阶段的过滤器串行处理。
 
 filter_policy.categories 为类别到 {action,threshold?}，action 为
-redact/block/warn/allow；threshold 在 0..1。策略需要过滤器，critical_categories
-必须已声明；关键类别失败/超时必须阻断，一般类别遵守 fail_policy，默认 fail-closed。
-timeout 默认 200ms。streaming 的 enabled/chunk_size/context_size/parallel 保留，
-chunk/context_size 单位为字符，stream_first 默认 false。存在 block/redact、关键
-类别或 fail-closed 时，禁止先放流，以免检查失败时已经泄露输出。
+redact/block/warn/allow；threshold 在 0..1。策略需要过滤器；critical_categories
+必须已声明。timeout 默认 200ms，作用于每次过滤器调用；fail_policy 默认 fail-closed。
 
-policy 为 {package,version?,config?}：package 指定已发布规则包的标识，或包内
-./rules/policy.yaml。version 是可选的制品版本，不另建通用组件版本系统。
-filter_policy.rule_pack 使用同一规则包格式，但只用于内容过滤规则；policy 面向
-运行策略。两者作用阶段不同，均不能解除已有拒绝。
+后续过滤后端必须遵守以下组合规则：
 
-policy.yaml 遵循 policy-package.schema.json：spec_version/kind/name/version/rules/tests
-必填，rules 为包内规则文件，tests 为包内用例目录；可声明 config_schema、
-integrity/signature。路径相对清单目录且不得越界。依赖及组合沿用 Plugin，规则
-清单不再定义另一套组件依赖/资源/权限图。摘要不是签名。
+1. 每个过滤器检查当前内容。发现类别和置信度交给共享策略判定；需要 redact 时必须提供可应用的脱敏结果，缺少结果视为检查失败。
+2. redact 后把处理过的内容传给下一过滤器；已记录的发现和拒绝不可被后续 allow 清除。任何 block 立即终止本阶段，不向模型或用户释放未批准内容。
+3. warn 保留诊断后继续；allow 只表示当前检查放行。多个过滤器报告同一类别时分别应用共享策略，任一达到阻断条件即阻断，不能平均置信度冲淡拒绝。
+4. 超时、异常、无效返回均按失败处理。存在关键类别时失败必须阻断，否则遵守 fail_policy；fail-open 也必须留下失败记录。未配置类别先受平台基线约束；平台亦无处理规则时按检查失败处理，不能隐式当作 allow。
+5. 共享策略及平台基线优先于 filters[].config。实现参数不能改变跨过滤器顺序，也不能解除阻断、脱敏或失败规则。
 
-编译检查本地清单、所选版本、配置和文件存在性；不联网获取参数 Schema，不回显
-敏感参数。只报告本地包尚待发布，不执行规则用例、验签或发布，也不提供 publish
-开关。旧 policies 继续累积约束，任何拒绝都不能由 Hook 或另一层 allow 解除。
+streaming 只保留 enabled 和 stream_first，stream_first 默认 false。存在
+block/redact、关键类别或 fail-closed 时禁止先放流；缓冲范围内所有检查完成才能
+释放内容。chunk_size/context_size 等实现参数放入对应 filters[].config，由实现
+校验；内部计算并行不能改变上述顺序与放行结果。
+
+规则复用直接使用原有 plugins 与 guardrails.policies。示例 rules/plugin.yaml
+是普通 Plugin，规则、callable 和附属文件随所属包管理；版本、参数绑定、依赖及
+兼容性使用 Plugin 已有机制。filter_policy 也可作为 Plugin 的护栏配置贡献。
+不新增 guardrails.policy、filter_policy.rule_pack 或独立 policy-package 清单。
+规则用例可作为普通包资源保存，测试执行、验签、发布和回滚属于后续平台能力。
+原有 policies 与内容过滤累积约束，Hook 或另一层 allow 不能解除拒绝。
 
 ### 5.8 identity：声明运行身份及权限需求，不授权
 
@@ -402,38 +412,44 @@ identity 只属于 Agent，不作为 Plugin 贡献或 exports 对象。否则导
 推断隐藏的权限依赖，也不声称已完成权限闭包检查。
 平台的人类用户访问控制、记忆管理授权和 IAM 引擎配置在本规格之外。
 
-### 5.9 eval 与 experiments：可选离线附件
+### 5.9 eval：复用原有评测，保留轻量版本对比
 
-eval 可内联或引用外部 YAML。新模式必填 definition_id/definition_version/benchmark/
-metrics；benchmark 为 {id,version,task_type}。backend 是评测后端字符串标识。
-auto_run 默认 manual，可显式 on_create；创建服务需另外实现该行为。
+eval 可内联或指向包内 YAML，仍只有 dataset/evaluators 必填。
+不另建 definition_id/definition_version/benchmark/metrics/correctness 评分体系。
+dataset 继续指向用例文件，路径相对评测文件所在目录；文件必须存在且不得越界。
 
 | 字段 | 契约 |
 |---|---|
-| metrics[] | metric_id/direction(higher/lower)/aggregation(mean/p50/p95/ratio)/scorer 必填；requires_reference/weight 可选，id 唯一 |
-| scorer | 字符串标识选择评分实现，实现参数放 metrics[].config；不另设 scorer.ref 或嵌套参数入口 |
-| correctness | method: reference/assertions/llm_judge；对应提供 reference_field/assertions/judge；pass_rule: all/any/weighted，weighted 要求指标权重 |
-| assertions/judge | assertion 为 path/op/value；judge 为 model/rubric/seed，模型引用要有效 |
-| robustness | repeats（默认 1）、perturbations: typo/paraphrase/adversarial/prompt_injection/tool_failure、variance_threshold |
-| efficiency/scorer.timeout | p95 为正时长，token_limit 为 token 数；公共评分超时默认 30s |
-| gates/isolation/matrix | 保留质量、成本、隔离、模型/底座矩阵；efficiency.p95 不与旧 max_p95_latency_s 双写 |
+| evaluators[] | 沿用 name/type/model/rubric/script/callable/min_score/config；name 唯一，亦为指标名；type 仍支持 trajectory_match/llm_rubric/rag_groundedness/script/custom |
+| evaluators[].timeout | 可选正时长，默认 30s；每次评分调用的上限 |
+| evaluators[].aggregation | 可选 mean/p50/p95/ratio，默认 mean；汇总指标输出，ratio 表示单条用例通过比例 |
+| gates | 沿用 min_pass_rate/max_cost_usd/max_p95_latency_s，增补 token_limit（每条用例的 Agent 运行 token 上限）；不再用 efficiency 重复配置 |
+| robustness | repeats（默认 1）、perturbations：typo/paraphrase/adversarial/prompt_injection/tool_failure；扰动执行与重复评测后端待实现 |
+| backend/auto_run | backend 是评测实现标识；auto_run 默认 manual，可声明 on_create，实际创建触发由平台实现 |
+| isolation/matrix | 沿用隔离方式及模型、Harness 矩阵 |
 
-旧 dataset/evaluators 模式保留，不能混入新 benchmark/metrics 评分模式；efficiency
-不替代质量/成本门槛。评测任务的访问权限由平台单独审核，不能扩大普通运行权限。
-普通运行不执行评测或实验，也不因其执行服务缺失而被阻断。
+评分方式归各 evaluator：模型与 rubric 放在该 evaluator，断言、参考答案映射等
+自定义逻辑由既有 script/custom 和 config 表达，不用一个全局 correctness 指挥
+不同评分器。评分接口须返回可比较的分数或明确通过结果：声明 min_score 时使用
+0..1 分数判定；未声明阈值时由该评分器明确返回通过结果，不能默认成功。错误或
+超时记为失败并保留错误，不得从分母剔除。单条用例须通过全部配置的 evaluator，
+min_pass_rate 是通过用例数占全部已选用例执行数的比例，重复执行均纳入分母。
+aggregation 只控制报告汇总，不改变单条用例通过规则。成本统计包含该次评测的
+Agent 执行与评分调用；延迟/token 门槛约束每条用例的 Agent 执行，不混入裁判开销。
+不同矩阵组合/变体分别计算并报告 gates，不把高分变体与低分变体混合后验收。
 
-experiments 必填 variants/assignment/sample_size/metrics/significance/decision_rule。
-variant 的 config 是 Agent 字段覆盖（提示词用 instructions），对象递归合并、数组
-整体替换，合成后重新编译。默认允许完整版本比较；single_factor:true 仅检查一个
-配置路径不同，不构成因果推断证明。变体不直接修改身份/观测；插件也不能携带身份。
-相对路径按 Agent 根解析，未覆盖的插件文件仍归属原包。
+experiments 只保留 variants 和可选 metrics。variants 至少两项，每项含唯一 name
+及 config；metrics 引用 evaluator 名称，省略表示比较全部指标。所有变体使用
+同一 dataset、评估器、重复次数和扰动计划；未来后端必须复用相同的实际用例与
+扰动输入并记录运行条件，不能声称随机重复自然具有可比性。
 
-paired 使用同一批题，不填 ratios；random/stratified 每变体一个正比例、合计 1，
-stratified 必须给 strata；fixed 必须给包内 assignment_file，可不填 ratios。
-sample_size 至少 2，paired 为共享题目数，分组为总题目数。统计实现另检查样本数、
-功效与多重比较；t_test/bootstrap 用 alpha，bayesian 用 posterior_probability。
-metrics 必须引用已声明指标，guardrails 门槛 min<=max。decision_rule 只生成发布建议，
-不授予自动部署权限。评测与统计服务不在本次实现范围。
+variant.config 只覆盖 Agent 行为配置（提示词字段为 instructions）；对象递归
+合并、数组整体替换，合成后重新校验。保留所引入 Plugin 的文件归属，不能直接
+覆盖 identity/telemetry 等环境与授权配置。版本对比只生成各项结果和门槛结论；
+不配置流量分组、统计显著性或自动发布，也不强制单因素实验。复杂实验编排后置。
+
+普通 Agent 运行不执行评测或版本对比，不因评测后端缺失而阻断。评测任务的访问
+权限由平台单独审核，不能扩大普通运行权限。本仓库不实现评分、统计或发布服务。
 
 ## 6. 可插拔能力与 Plugin 的关系
 
@@ -450,7 +466,7 @@ metrics 必须引用已声明指标，guardrails 门槛 min<=max。decision_rule
 | 沙箱提供者 | sandbox.provider.type/params；type 表示提供者，旧 sandbox.type 表示隔离机制，两者职责不同 |
 | 内容过滤 | filters[].filter_id/config；实例 name 可选 |
 | 上下文压缩 | compressor.compressor_id/config；entry_compaction.backend/config 选择工具结果预处理实现 |
-| 评测/评分 | eval.backend、metrics[].scorer/config；评测不进入普通运行调用链 |
+| 评测/评分 | eval.backend、evaluators[].type/callable/config；评测不进入普通运行调用链 |
 | 环境资源 | memory.store、sandbox.template、telemetry.profile、identity.profile、cred_id 均用字符串标识 |
 
 这些选择字段用于替换不同职责的实现；不要求全部改叫 ref，也不创建通用组件目录、
@@ -462,13 +478,24 @@ config_schema、with 和选择机制。第三方参数不能仅凭通过通用 o
 选择其中需要的能力，通过 with 绑定参数，或在 Agent 自身配置相同插槽来覆盖。
 exports 声明哪些能力可导出；制品生成与发布另行实现，不能把身份和凭据一起打包。
 
+能力选择与实现接入必须形成以下关系，当前不增加新的 YAML 注册字段：
+
+- provider/filter_id/compressor_id/backend 是平台已接入实现的选择标识。每个标识在对应能力类别中只能有一个明确提供者；安装另一插件不得悄悄覆盖它。
+- 普通 Plugin 可以贡献这些能力的配置、参数及随包代码/资源。若包内代码要成为过滤或压缩实现，未来安装接入方需把现有插件身份、包版本、实现入口和允许使用的选择标识关联起来，并负责加载；仅把 id 写进 YAML 不算声明或注册了实现。
+- 接入时先检查能力类别、输入输出约定、支持的阶段/方法，再用实现自身的参数约束检查 config。Plugin.config_schema 校验包参数，不能代替对最终实现参数的检查。未知 id、重复提供者、参数不兼容必须拒绝，不能隐式回退到内置实现。
+- 插件参数绑定和 select/override 完成后，再对最终选中的实现执行上述接入检查；只选择配置不自动安装依赖或授予权限。包内资源以所属包为根，不借用消费方文件。
+- 运行时只使用已确认的提供者和包版本。替换实现须重新接入检查；发布者身份与连接秘密不进入 exports。当前尚无此安装/绑定后端，因此新增选择入口仍受执行准入限制，不能宣称完整的实现接入已经完成。
+
+这是后续平台安装与执行必须遵守的接入约定，复用 Plugin 身份和版本；不引入第二套
+组件目录、包格式或通用 ref。具体后端接口和代码加载机制留在后续实现阶段。
+
 ### 6.2 组合、冲突、覆盖与资源归属
 
 | 类型 | 规则 |
 |---|---|
 | 命名集合 | models 按名称合并，已有 tools/mcp/skills 沿用名称规则；重复须显式 override，@self 最后覆盖 |
 | 过滤器集合 | 优先按实例 name，否则按 filter_id+stage_scope 合并；跨包重复须 override，单包内重复报错 |
-| 单例策略块 | model/runtime/context/telemetry/sandbox/eval、memory/rag 和 filter_policy/policy 整块替换，不猜测深合并 |
+| 单例策略块 | model/runtime/context/telemetry/sandbox/eval、memory/rag 和 filter_policy 整块替换，不猜测深合并 |
 | Hook | 沿用已有事件列表追加，不造第二套注册体系 |
 | 安全和身份 | 包内 guardrails 随选择保留；identity 不属于插件；插件不能扩大平台授权 |
 | 文件资源 | 按所属 Agent、Plugin 或制品清单根解析，拒绝越界，不读取实际秘密 |

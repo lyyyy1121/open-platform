@@ -231,7 +231,8 @@
       },
       "required": [
         "name"
-      ]
+      ],
+      "description": "A required assembly source: timeout/denial/invalid response fails assembly; a successful empty result is valid. See SPEC 5.3 for trusted metadata and exclusion rules."
     },
     "Context": {
       "type": "object",
@@ -780,13 +781,15 @@
           "pattern": "^[A-Za-z0-9_-]+$"
         },
         "config": {
-          "type": "object"
+          "type": "object",
+          "description": "Implementation-specific options, including chunking. Parameters cannot override shared ordering, blocking or redaction policy."
         }
       },
       "required": [
         "filter_id",
         "stage_scope"
-      ]
+      ],
+      "description": "Current-stage filters execute serially in merged list order; redacted content flows forward and rejection cannot be undone. See SPEC 5.7."
     },
     "FilterPolicy": {
       "type": "object",
@@ -841,53 +844,13 @@
             "enabled": {
               "type": "boolean"
             },
-            "chunk_size": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "context_size": {
-              "type": "integer",
-              "minimum": 0
-            },
             "stream_first": {
               "type": "boolean",
               "default": false
-            },
-            "parallel": {
-              "type": "boolean"
             }
           }
-        },
-        "rule_pack": {
-          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/PolicySelection"
         }
       }
-    },
-    "Signature": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "algorithm": {
-          "enum": [
-            "ed25519",
-            "rsa-pss-sha256",
-            "ecdsa-sha256"
-          ]
-        },
-        "key_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "value": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "required": [
-        "algorithm",
-        "key_id",
-        "value"
-      ]
     },
     "Identity": {
       "type": "object",
@@ -916,129 +879,6 @@
       },
       "minProperties": 1
     },
-    "Metric": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "metric_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "direction": {
-          "enum": [
-            "higher",
-            "lower"
-          ]
-        },
-        "aggregation": {
-          "enum": [
-            "mean",
-            "p50",
-            "p95",
-            "ratio"
-          ]
-        },
-        "requires_reference": {
-          "type": "boolean"
-        },
-        "scorer": {
-          "type": "string",
-          "minLength": 1
-        },
-        "weight": {
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
-        "config": {
-          "type": "object",
-          "description": "Scorer-specific options; resolved and validated by the scorer registry."
-        }
-      },
-      "required": [
-        "metric_id",
-        "direction",
-        "aggregation",
-        "scorer"
-      ]
-    },
-    "Correctness": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "method": {
-          "enum": [
-            "reference",
-            "assertions",
-            "llm_judge"
-          ]
-        },
-        "pass_rule": {
-          "enum": [
-            "all",
-            "any",
-            "weighted"
-          ]
-        },
-        "reference_field": {
-          "type": "string",
-          "minLength": 1
-        },
-        "assertions": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "path": {
-                "type": "string",
-                "minLength": 1
-              },
-              "op": {
-                "enum": [
-                  "eq",
-                  "ne",
-                  "contains",
-                  "matches",
-                  "gte",
-                  "lte"
-                ]
-              },
-              "value": {}
-            },
-            "required": [
-              "path",
-              "op",
-              "value"
-            ]
-          },
-          "minItems": 1
-        },
-        "judge": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "rubric": {
-              "type": "string",
-              "minLength": 1
-            },
-            "seed": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "model",
-            "rubric"
-          ]
-        }
-      },
-      "required": [
-        "method"
-      ]
-    },
     "Experiments": {
       "type": "object",
       "additionalProperties": false,
@@ -1065,51 +905,6 @@
           },
           "minItems": 2
         },
-        "assignment": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "paired",
-                "random",
-                "stratified",
-                "fixed"
-              ]
-            },
-            "ratios": {
-              "type": "array",
-              "items": {
-                "type": "number",
-                "exclusiveMinimum": 0,
-                "maximum": 1
-              },
-              "minItems": 2
-            },
-            "seed": {
-              "type": "integer"
-            },
-            "strata": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "uniqueItems": true
-            },
-            "assignment_file": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "mode"
-          ]
-        },
-        "sample_size": {
-          "type": "integer",
-          "minimum": 2
-        },
         "metrics": {
           "type": "array",
           "items": {
@@ -1118,86 +913,12 @@
           },
           "minItems": 1,
           "uniqueItems": true
-        },
-        "significance": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "method": {
-              "enum": [
-                "t_test",
-                "bootstrap",
-                "bayesian"
-              ]
-            },
-            "alpha": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "exclusiveMaximum": 1
-            },
-            "posterior_probability": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "exclusiveMaximum": 1
-            }
-          },
-          "required": [
-            "method"
-          ]
-        },
-        "guardrails": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "metric": {
-                "type": "string",
-                "minLength": 1
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "metric"
-            ],
-            "anyOf": [
-              {
-                "required": [
-                  "min"
-                ]
-              },
-              {
-                "required": [
-                  "max"
-                ]
-              }
-            ]
-          }
-        },
-        "decision_rule": {
-          "enum": [
-            "manual",
-            "ship_if_significant_and_guardrails_pass"
-          ]
-        },
-        "single_factor": {
-          "type": "boolean",
-          "default": false
         }
       },
       "required": [
-        "variants",
-        "assignment",
-        "sample_size",
-        "metrics",
-        "significance",
-        "decision_rule"
-      ]
+        "variants"
+      ],
+      "description": "Offline comparison on the same dataset and evaluators; metrics selects evaluator names, omitted means all. No assignment, statistical decision or release orchestration."
     },
     "ModelDefinition": {
       "type": "object",
@@ -1335,26 +1056,6 @@
       "required": [
         "actions",
         "resource"
-      ]
-    },
-    "PolicySelection": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "package": {
-          "type": "string",
-          "minLength": 1
-        },
-        "version": {
-          "type": "string",
-          "minLength": 1
-        },
-        "config": {
-          "type": "object"
-        }
-      },
-      "required": [
-        "package"
       ]
     }
   }

@@ -1,7 +1,0 @@
-# Draft artifact: publishing requires platform tests and signature verification.
-spec_version: '0.1'
-kind: policy-package
-name: research-rules
-version: 1.0.0
-rules: rules.yaml
-tests: tests

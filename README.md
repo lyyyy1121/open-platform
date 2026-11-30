@@ -3,11 +3,13 @@
 一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 通过配置生成与本地 MCP/Hook 运行时桥接，可同时适配 **Claude Code、Codex、Pi、DeepSeek Harness** 等不同智能体运行环境。
 
 在已合入的 0.1 上增量补齐 11 个方面的声明：模型参数、模型路由、运行预算与
-Hook、上下文、观测审计、记忆库、沙箱、内容护栏、权限需求、评测及离线实验。
+Hook、上下文、观测审计、记忆库、沙箱、内容护栏、权限需求、评测及离线版本对比。
 新增顶层 `runtime`、`context`、`telemetry`、`identity`；已有的 `hooks`、
 `memory`、`sandbox`、`guardrails`、`eval` 直接扩展，避免重复插槽。
 完整字段与兼容关系见 [SPEC.md 第 5 节](SPEC.md#5-平台能力增量契约)，
 可校验示例见 [research-agent](examples/research-agent/agent.yaml)。
+评测复用 dataset/evaluators/gates；规则复用普通 Plugin，不增加独立规则包协议。
+复杂统计实验和实现内部的流式处理参数不进入公共 Agent 配置。
 
 插件参数、`plugins[].select`、覆盖冲突和 Agent `exports` 也一并校验。
 新增能力块可放入插件并选择，护栏随包保留。运行身份由 Agent 创建者绑定，
@@ -34,7 +36,6 @@ agent-spec/
 ├── schema/                          # Draft 2020-12 JSON Schemas (v0.1)
 │   ├── agent-spec.schema.json       # 顶层智能体配置规范
 │   ├── platform.schema.json         # 11 个方面的增量类型，复用同一编译器
-│   ├── policy-package.schema.json   # 规则包制品清单，发布流程由平台负责
 │   ├── plugin.schema.json           # 插件包清单规范 (兼容 Agent Plugins 1.1.0 + 参数声明 + 版本兼容约束)
 │   ├── skill.schema.json            # Agent Skills 技能与斜杠命令规范 (SKILL.md)
 │   ├── mcp.schema.json              # MCP 服务配置规范 (stdio / streamable-http / sse)

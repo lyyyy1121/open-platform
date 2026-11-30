@@ -246,9 +246,6 @@
         },
         "filter_policy": {
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/FilterPolicy"
-        },
-        "policy": {
-          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/PolicySelection"
         }
       }
     },
@@ -978,6 +975,10 @@
     "EvalSpec": {
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "dataset",
+        "evaluators"
+      ],
       "properties": {
         "dataset": {
           "type": "string",
@@ -1057,6 +1058,18 @@
               "config": {
                 "type": "object",
                 "additionalProperties": true
+              },
+              "timeout": {
+                "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+              },
+              "aggregation": {
+                "enum": [
+                  "mean",
+                  "p50",
+                  "p95",
+                  "ratio"
+                ],
+                "description": "Summary of this evaluator output; gates and per-case min_score determine acceptance."
               }
             }
           }
@@ -1077,18 +1090,14 @@
             "max_p95_latency_s": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "token_limit": {
+              "type": "integer",
+              "minimum": 1
             }
           }
         },
         "backend": {
-          "type": "string",
-          "minLength": 1
-        },
-        "definition_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "definition_version": {
           "type": "string",
           "minLength": 1
         },
@@ -1098,39 +1107,6 @@
             "on_create"
           ],
           "default": "manual"
-        },
-        "benchmark": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "version": {
-              "type": "string",
-              "minLength": 1
-            },
-            "task_type": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "id",
-            "version",
-            "task_type"
-          ]
-        },
-        "metrics": {
-          "type": "array",
-          "items": {
-            "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Metric"
-          },
-          "minItems": 1
-        },
-        "correctness": {
-          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Correctness"
         },
         "robustness": {
           "type": "object",
@@ -1152,55 +1128,13 @@
                 ]
               },
               "uniqueItems": true
-            },
-            "variance_threshold": {
-              "type": "number",
-              "minimum": 0
-            }
-          }
-        },
-        "efficiency": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "p95": {
-              "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
-            },
-            "token_limit": {
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
-        "scorer": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "timeout": {
-              "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
             }
           }
         },
         "experiments": {
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Experiments"
         }
-      },
-      "anyOf": [
-        {
-          "required": [
-            "dataset",
-            "evaluators"
-          ]
-        },
-        {
-          "required": [
-            "definition_id",
-            "definition_version",
-            "benchmark",
-            "metrics"
-          ]
-        }
-      ]
+      }
     },
 
     "AgentDelegation": {

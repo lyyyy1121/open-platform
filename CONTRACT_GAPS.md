@@ -1,65 +1,53 @@
-# Agent 与平台的职责收敛
+# Agent 配置的职责与当前边界
 
-目标是用 YAML 创建可组装、可运行、可复用的 Agent。能力实现可以替换，插件可以
-分发这些能力；工作负载身份、实际授权和基础设施控制权不能随能力包传播。
-本次继续沿用已合入的 0.1 编译器、Plugin、Harness 和 CLI，没有实现新的后端服务。
+目标是用 YAML 创建 Agent，用 Plugin 打包和复用能力，并允许平台替换相应实现。
+本次复用已合入的 0.1 Schema、Plugin、编译器及 Harness，不实现新的后端服务。
 
-## 设计决策与去重
+## 保留与收敛
 
-| 方面 | Agent 保留什么 | 收敛或复用什么 |
+| 方面 | 保留 | 收敛方式 |
 |---|---|---|
-| 模型参数 | modelParams；常用参数和厂商扩展 | 兼容旧参数；实际支持由可信模型目录验证 |
-| 模型路由 | 主备选择、触发条件、重试和总期限 | 复用 models，区别于 Harness 进程重试，禁止部分输出后透明重试 |
-| 运行时 | runtime 单次运行预算 | Hook 复用已有 hooks/plugins；不新增事件导入体系 |
-| 上下文 | 来源引用、组装、预算、去重、压缩策略 | 直接选择已配置的 memory/rag 来源；自定义检索仍由 rag.provider 接入 |
-| 观测 | profile 引用、采样/记录/脱敏请求、附加审计事件 | 移出 endpoint/auth/导出队列/存储期限；平台强制审计不在 Agent 中开关 |
-| 记忆 | provider、store 引用、mount/scopes/write_policy | 移出开发者管理授权；记忆库管理员不是 Agent 的运行身份 |
-| 沙箱 | 提供者/模板引用、资源/网络/文件需求、单次执行限额 | 移出租户每日配额；整次运行时限统一在 runtime，不重复配置 |
-| 护栏 | 过滤器、规则包引用和处理策略 | 包内容在独立 policy.yaml；测试执行、验签、发布回滚属于制品发布服务 |
-| 身份 | identity.profile、permissions.require | 不嵌 IAM 后端、人员/组织角色、allow/deny 授权；不允许 Plugin 绑定或 exports 携带运行身份 |
-| 评测 | 可选 eval 文件，评分/质量/成本/稳健性/隔离 | 兼容旧评测，作为附件；真实评测服务暂未实现 |
-| 实验 | 可选 eval.experiments、paired/分组、版本比较 | single_factor 可选；不自动上线，不把评测组件权限并入普通运行 |
+| 模型参数 | model.modelParams 与厂商扩展 | 兼容旧参数，实际支持可用可信模型元数据补充检查 |
+| 模型路由 | 主备、触发条件、重试、期限 | 复用 models，禁止部分输出后透明重试 |
+| 运行时 | runtime 全运行预算 | Hook 继续用已有 hooks/plugins |
+| 上下文 | 组装、预算、去重、冲突与压缩 | 直接选择已有 memory/rag 来源，不重复检索系统；补清来源失败及条目标记规则 |
+| 观测 | profile、trace/trajectory/metrics/logs、附加审计事件 | 基础设施、存储期限和平台审计基线不由 Agent 控制 |
+| 记忆 | 原有 provider/config/读写行为，增加 store 和条目约定 | 管理授权属于平台，身份不能自报生效 |
+| 沙箱 | 提供者、模板、资源/网络/文件/端口与单次限制 | 每日配额与凭据后端归平台 |
+| 护栏 | filters/filter_policy 与已有 policies | 规则通过普通 Plugin 分发；去掉独立 policy-package 与重复导入入口；内部流式参数放 filters[].config |
+| 身份 | identity.profile/permissions.require | 不随 Plugin 或 exports 传播，不配置 IAM 人员授权 |
+| 评测 | dataset/evaluators/gates，增加重复评测、评分超时/汇总和 token 门槛 | 删除并行 benchmark/metrics/correctness 评分体系，不强制评测定义注册 |
+| 版本对比 | 可选 experiments.variants/metrics | 同一评测集比较，后置分组、显著性、发布编排及强制单因素限制 |
 
-移出的能力没有被宣称已经实现，也不是换一个 Agent 字段继续塞进去。它们由
-平台的治理/环境配置承接；本次只定义 Agent 配置，不新增通用组件目录。
-不另造一套租户 IAM、部署描述或发布流水线 Schema。
+## 可插拔仍须明确的接入约定
 
-## 可插拔设计的最小闭环
+Plugin 负责包身份、版本、参数、依赖、选择和覆盖。能力选择标识由平台接入方关联
+到实际实现及所属包；同类标识不得被不同提供者静默抢占。最终选择与绑定后，接入方
+核对类别、支持阶段/方法、参数和权限，再允许运行；未知实现或不兼容配置不能回退。
+目前只规定这一关系，安装注册、构造和执行接口后续实现。写了实现 id 不等于已接入。
+没有新增通用 ref、组件目录或第二套包协议；原有 plugins[].ref 保留。
 
-- 选择实现：复用 memory/rag 的 provider/config，新增职责明确的沙箱、过滤、压缩和评分选择入口；不把所有能力套进通用 ref。
-- 打包复用：沿用 Plugin 的版本、依赖、config_schema、with、select、override 和 exports，不另造组件包与依赖图。
-- 组装规则：命名模型逐键合并；过滤器按实例 name 或 filter_id+stage 合并；冲突须明确覆盖，单包重复拒绝；单例策略整块替换。
-- 资源归属：本地规则、沙箱文件按所属包解析；库、模板、观测配置和运行身份用逻辑字符串标识，不携带授权结果。
-- 职责分离：context 组装检索结果，memory/rag 提供检索；hooks 接事件，runtime 限预算；技术 trace 与 ATIF trajectory 分开；评测是可选附件。
-- 执行边界：只选择一个 id 不代表后端已经实现。当前可校验配置与组合，实际实现接口、可用性、参数和权限由平台接入负责；未实现能力不能静默执行。
+## 组合与失败规则
 
-没有新增通用 ComponentRef/BindingRef、组件目录快照、第二套版本/权限依赖闭包。
-原有 plugins[].ref 是插件定位字段，继续保留；这与 JSON Schema 内部的 $ref 也不同。
+- 命名模型逐键合并；过滤器按实例 name 或 filter_id+stage_scope 合并，新增追加、覆盖保留原位置。冲突需明确 override；单例配置整块替换。
+- 当前阶段的过滤器按列表串行，脱敏结果传下一项，拒绝不可撤销。检查异常按 fail_policy，关键类别总是阻断；共享策略优先于实现参数。
+- 阻断、脱敏、关键类别或 fail-closed 时禁止 stream_first。内部分块/并行参数不改变共享放行规则。
+- context 声明的来源均为依赖：超时/拒绝访问/格式错误使组装失败，成功返回空列表则合法。缺失或未知敏感标签的条目不进入上下文。
+- newest 使用来源可信的 metadata.updated_at；缺失、无效或相同则退回 mark。来源与引用在压缩后须保持关联。
+- 每个 evaluator 定义自己的评分逻辑和通过条件；gates 定义整体验收。评分异常不得算成功或从样本中剔除；变体分别汇总，不混合验收。
 
-## 相对已合入主分支的兼容范围
+上述执行语义详见 SPEC.md 第 5、6 节。当前编译器仅检查可静态判断的结构、组合、
+参数、文件和冲突，不把文档里的后端行为伪装为已实现。
 
-主分支原有 model 参数、hooks、memory/rag 字符串 provider、sandbox 旧字段、trajectory、
-dataset/evaluators/gates 等继续兼容。新旧双重配置来源有冲突时报错。
-上一轮 PR 尚未合入的 IAM 内嵌、观测运维字段、memory.management、每日配额和
-policy.publish 直接删除，不保留带歧义的兼容入口。示例、Schema、校验与文档同步更新。
+## 兼容与验证范围
 
-已有 MCP、Skill、Hook 和模型标识继续使用各自协议。能力的输入输出、生命周期和
-失败语义仍需后端接口明确，但当前阶段不为尚不存在的后端预建一套公共注册系统。
+已合入的 hooks、memory/rag、模型、旧 sandbox、trajectory 和 dataset/evaluators/gates
+保持兼容。只裁剪本 PR 尚未合入的重复/过细字段，不为它们留下第二套长期维护入口。
+规则示例为 research-agent/rules/plugin.yaml；评测仍可放在独立 evaluation.yaml。
 
-## 保留的修复与未实现边界
+保留参数绑定与敏感值保护、插件依赖/选择、资源根、readonly、最终工具参数复核、
+真实失败语义、CLI 超时退出与轨迹脱敏等修复。
 
-保留参数类型/敏感值检查、插件依赖和选择、资源根与 Skill 资源复制、readonly
-记忆约束、最终工具参数复核、失败不冒充成功、CLI 超时退出检查和轨迹脱敏修复。
-
-未实现：提供者构造/调度、权限审批、审计存储、沙箱/凭据代理、内容过滤、规则
-测试/签名/发布、命名记忆库、真实评测实验、Agent exports 制品生成。
-本地 policy.yaml 只检查清单、版本、参数和路径；不把文件存在当成测试或认证通过。
-
-validate --strict 验证声明；--execution 检查普通运行所需实现。无后端的 run 明确
-拒绝，build 只能输出不可启动的预览。普通 run 不依赖评测后端。
-
-流式内容护栏在 block/redact、关键类别或 fail-closed 生效时必须缓冲后放行，
-不能允许 stream_first 先泄露输出，再尝试阻断。
-
-详细字段与组合契约见 [SPEC.md 第 5、6 节](SPEC.md#5-平台能力增量契约)。
-workflow 仍可选、后续实现，agents 继续承担 subagent；PR 保持未合并。
+validate --strict 检查声明；--execution 检查普通运行支持。未实现的运行能力明确拒绝，
+build 只生成不可启动的预览。普通运行不依赖评测服务；exports 仍仅声明和校验范围。
+workflow 仍可选，agents 保持 subagent 职责。本 PR 不合并。

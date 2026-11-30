@@ -191,75 +191,26 @@ class PluggableSlotTests(unittest.TestCase):
         ):
             self.invalid("E_SCHEMA_INVALID", **fields)
 
-    def policy_fixture(self):
-        folder = self.make_plugin(
-            "rules",
-            guardrails={
-                "policy": {
-                    "package": "./policy.yaml",
-                    "version": "v1",
-                    "config": {"limit": 5},
-                }
-            },
-        )
-        (folder / "tests").mkdir()
-        (folder / "rules.yaml").write_text("rules: []\n", encoding="utf-8")
-        manifest = {
-            "spec_version": "0.1",
-            "kind": "policy-package",
-            "name": "rules",
-            "version": "v1",
-            "rules": "rules.yaml",
-            "tests": "tests",
-            "config_schema": {
-                "type": "object",
-                "properties": {"limit": {"type": "integer"}},
-                "additionalProperties": False,
-            },
+    def test_rules_reuse_existing_plugin_binding_and_remain_mandatory(self):
+        rule = {
+            "name": "limit",
+            "type": "rule",
+            "on": ["tool_call:run"],
+            "check": {"lang": "cel", "expr": "args.count > ${config.limit}"},
+            "enforce": {"action": "deny", "reason": "limit exceeded"},
         }
-        path = folder / "policy.yaml"
-        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-        return path, manifest
-
-    def test_local_policy_uses_plugin_root_and_remains_an_unexecuted_draft(self):
-        path, manifest = self.policy_fixture()
-        plan, report = self.compile(plugins=["./rules"])
-        self.assertIsNotNone(plan)
-        self.assertIn("I_POLICY_RELEASE_PENDING", [d.code for d in report.items])
-        self.assertTrue(execution_issues(plan))
-        self.assertEqual(
-            plan.platform_origins["guardrails.policy"], str(path.parent.resolve())
+        self.make_plugin(
+            "rules",
+            version="1.0.0",
+            config_schema={"limit": {"type": "integer", "required": True}},
+            guardrails={"policies": [rule]},
         )
-        manifest["rules"] = "../outside.yaml"
-        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-        self.invalid("E_PATH_ESCAPE", plugins=["./rules"])
-
-    def test_local_policy_checks_artifact_version_and_configuration(self):
-        path, manifest = self.policy_fixture()
-        manifest["version"] = "v2"
-        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-        self.invalid("E_POLICY_VERSION", plugins=["./rules"])
-        manifest["version"] = "v1"
-        manifest["config_schema"] = {"type": "nonsense"}
-        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-        self.invalid("E_POLICY_CONFIG_SCHEMA", plugins=["./rules"])
-        manifest["config_schema"] = {"$ref": "https://example.invalid/config.json"}
-        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-        self.invalid("E_POLICY_CONFIG", plugins=["./rules"])
-
-    def test_policy_configuration_errors_do_not_disclose_values(self):
-        path, manifest = self.policy_fixture()
-        plugin = yaml.safe_load(
-            (path.parent / "plugin.yaml").read_text(encoding="utf-8")
+        plan = self.valid(
+            plugins=[{"ref": "./rules", "with": {"limit": 3}, "select": {}}]
         )
-        plugin["guardrails"]["policy"]["config"]["limit"] = "secret-sentinel"
-        (path.parent / "plugin.yaml").write_text(
-            yaml.safe_dump(plugin), encoding="utf-8"
-        )
-        report = self.invalid("E_POLICY_CONFIG", plugins=["./rules"])
-        self.assertNotIn(
-            "secret-sentinel", json.dumps([d.to_dict() for d in report.items])
-        )
+        self.assertEqual([p.name for p in plan.policies], ["limit"])
+        self.assertIn("rules", plan.applied_plugins)
+        self.invalid("E_SCHEMA_INVALID", guardrails={"policy": {"package": "rules"}})
 
     def test_streaming_does_not_release_output_before_fail_closed_checks(self):
         guards = {

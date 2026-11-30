@@ -16,7 +16,6 @@ from . import SPEC_VERSION
 from .diagnostics import DiagnosticReport, satisfies_semver
 from .contracts import check_selection, select_plugin, finite_json
 from .platform_contracts import normalize_models, validate_platform, validate_eval, deep_merge
-from .policy_artifacts import POLICY_URI, validate_policy_artifacts
 from .loader import (
     PluginResolver,
     load_yaml,
@@ -53,7 +52,6 @@ SCHEMA_FILES = {
     MCP_SCHEMA_URI: "mcp.schema.json",
     FN_SCHEMA_URI: "function-tool.schema.json",
     "https://agent-spec.dev/schemas/platform.schema.json": "platform.schema.json",
-    POLICY_URI: "policy-package.schema.json",
 }
 
 _PLUGIN_PLACEHOLDER_RE = re.compile(r"\$\{PLUGIN_(?:ROOT|DATA)\}")
@@ -495,7 +493,7 @@ class SpecCompiler:
                         else:
                             report.error("E_PLATFORM_FACET_COLLISION", prefix + "guardrails.filters", "duplicate filter/stage requires explicit override")
                     platform_roots["guardrails.filters"] = pkg.root_dir
-                for key in ("filter_policy", "policy"):
+                for key in ("filter_policy",):
                     if key in pkg.guardrails:
                         if key in guard_extensions and not can_override:
                             report.error("E_PLATFORM_FACET_COLLISION", f"{prefix}guardrails.{key}", "multiple plugin policies require explicit override")
@@ -692,10 +690,6 @@ class SpecCompiler:
                                    inherited_harness=inherited_harness, host_probes=host_probes, report=report, validate_variants=False)
             validate_eval(eval_spec, set(model_pool), prefix, report, check_variant if validate_variants else None)
         telemetry = validate_platform(spec, default_model, merged_memory, merged_rag, guard_extensions, platform_roots, root, prefix, report)
-        validate_policy_artifacts(
-            guard_extensions, platform_roots, root, prefix, report,
-            lambda value, uri, path: validate_json_schema(value, uri, self._raw_schemas, self._reg, path, report, redact_values=True),
-        )
         trajectory = telemetry.get("trajectory", spec.get("trajectory", {"format": "ATIF", "schema_version": "ATIF-v1.8", "sink": "jsonl"}))
 
         # Validate companion on-disk Agent Plugins 1.1.0 files if present
@@ -1112,14 +1106,6 @@ class SpecCompiler:
             if dpath is not None and not dpath.is_file():
                 report.error("E_EVAL_DATASET_NOT_FOUND", f"{eloc}.dataset", f"evaluation dataset not found: {drel!r}")
         seen_ev: set[str] = set()
-        assignment_file = eval_dict.get("experiments", {}).get("assignment", {}).get("assignment_file")
-        if assignment_file:
-            if eval_root is None:
-                report.error("E_EXPERIMENT_ASSIGNMENT_FILE", eloc, "fixed assignment requires an owning directory")
-            else:
-                assignment_path = resolve_contained_path(eval_root, assignment_file, eloc + ".experiments.assignment", report)
-                if assignment_path is not None and not assignment_path.is_file():
-                    report.error("E_EXPERIMENT_ASSIGNMENT_FILE", eloc, "assignment file does not exist")
         for idx, ev in enumerate(eval_dict.get("evaluators") or []):
             if not isinstance(ev, dict):
                 continue

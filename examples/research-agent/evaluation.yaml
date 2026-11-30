@@ -1,43 +1,31 @@
-# Optional offline evaluation attachment, not an ordinary run dependency.
+# Optional offline attachment using the existing evaluation contract.
+dataset: evals/cases.jsonl
 backend: offline-evaluator
-definition_id: research-quality
-definition_version: 1.0.0
 auto_run: manual
-benchmark:
-  id: research-cases
-  version: 1.0.0
-  task_type: tool_call
-metrics:
-- metric_id: groundedness
-  direction: higher
+evaluators:
+- name: groundedness
+  type: llm_rubric
+  model: judge
+  rubric: Claims must be supported by cited sources.
+  min_score: 0.85
+  timeout: 30s
   aggregation: mean
-  scorer: llm_judge
-  weight: 1
-- metric_id: tool_use
-  direction: higher
-  aggregation: ratio
-  scorer: trajectory_match
-  weight: 1
-correctness:
-  method: llm_judge
-  pass_rule: weighted
-  judge:
-    model: judge
-    rubric: Claims must be supported by cited sources.
-    seed: 42
+- name: tool_use
+  type: trajectory_match
+  min_score: 1
+  config:
+    required_tool_order:
+    - arxiv_search
+    - synthesizer
 robustness:
   repeats: 3
   perturbations:
   - tool_failure
-  variance_threshold: 0.05
-efficiency:
-  p95: 8s
-  token_limit: 10000
-scorer:
-  timeout: 30s
 gates:
   min_pass_rate: 0.9
   max_cost_usd: 1.5
+  max_p95_latency_s: 8
+  token_limit: 10000
 isolation: cow_sandbox
 matrix:
   harnesses:
@@ -51,17 +39,6 @@ experiments:
   - name: detailed
     config:
       instructions: Research carefully and give a detailed cited answer.
-  assignment:
-    mode: paired
-    seed: 42
-  sample_size: 200
   metrics:
   - groundedness
   - tool_use
-  significance:
-    method: bootstrap
-    alpha: 0.05
-  guardrails:
-  - metric: tool_use
-    min: 0.95
-  decision_rule: manual
