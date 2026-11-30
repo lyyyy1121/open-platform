@@ -1,53 +1,50 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agent-spec.dev/schemas/agent-spec.schema.json",
-  "title": "Composable Agent Spec (agent.yaml)",
-  "description": "A harness-agnostic, composable open agent specification reducing M capability ecosystems x N execution harnesses to M + N via five physical seams (Turn Envelope, MCP Bus, Workspace Staging, Tool Lifecycle Hooks, OS Sandbox & L7 Proxy).\n\nStandards alignment:\n  - plugin    -> Agent Plugins Specification 1.1.0 (plugin.json)\n  - skills    -> Agent Skills open standard (SKILL.md + frontmatter)\n  - mcp       -> Agent Plugins 1.1.0 mcp.json (Model Context Protocol: Tools, Resources, Prompts)\n  - tools     -> OpenAI function-calling JSON Schema + isolated sub-agent delegation\n  - memory    -> Pluggable episodic/semantic memory (auto_inject envelope + agentic MCP)\n  - rag       -> Pluggable knowledge retrieval & reranking with RBAC passthrough\n  - workflow  -> Cross-agent / cross-harness deterministic orchestration graph\n  - guardrails-> ICSE 2026 AgentSpec (trigger -> CEL check / fn / prompt -> enforce)\n  - trajectory-> ATIF v1.8 (with whitebox/bridged/observed fidelity tagging for SFT/RL)\n  - eval      -> ATIF-driven offline & cross-harness matrix evaluation",
+  "title": "Composable Agent Spec v0.1 (agent.yaml)",
+  "description": "Plugin-centric, harness-agnostic open agent specification (v0.1). Reduces M capability ecosystems x N execution harnesses to M + N via Native Projection and Runtime Bridging across five Harness Integration Surfaces (Turn Envelope, MCP/Tool Bus, Workspace Staging, Lifecycle Hook IPC, OS Sandbox & L7 Proxy).\n\nThree-layer composition hierarchy:\n  Layer 1 (Capability Facets) : skills, mcp, tools, hooks, memory, rag, guardrails, agents\n  Layer 2 (Plugin Container)  : versioned/governed Mod packaging 1..K facets + config_schema + compatibility\n  Layer 3 (Agent Blueprint)   : Execution kernel + `plugins:` stack + optional `@self` inline facet overlay",
   "type": "object",
   "additionalProperties": false,
   "required": ["spec_version", "name"],
   "properties": {
     "spec_version": {
-      "const": 1,
-      "description": "Composable spec schema version. Must be 1."
+      "const": "0.1",
+      "description": "Composable Agent Spec version. Must be '0.1'."
     },
     "name": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9_-]+$",
       "maxLength": 64,
-      "description": "Agent identity. Alphanumeric, underscores, hyphens only (no dots or slashes)."
+      "description": "Agent identifier (alphanumeric, underscores, hyphens)."
     },
-    "description": { "type": "string" },
     "version": {
       "type": "string",
-      "description": "Agent image version (SemVer recommended)."
+      "description": "Agent bundle SemVer."
     },
+    "description": { "type": "string" },
+    "license": { "type": "string" },
+    "author": { "$ref": "https://agent-spec.dev/schemas/plugin.schema.json#/$defs/Author" },
 
-    "uses": {
-      "description": "External Agent Plugins / capability packs merged into this spec before compilation.",
+    "plugins": {
+      "description": "Ordered stack of Open, Hybrid, or Harness-Native plugins (`claude:...`, `codex:...`, `pi:...`, `dsh:...`, registry ref, or local path). Inline capability blocks on `agent.yaml` stack above `plugins` as the implicit `@self` overlay.",
       "type": "array",
-      "items": { "$ref": "#/$defs/PluginImport" }
-    },
-
-    "plugin": {
-      "description": "Optional packaging manifest to export THIS agent as a standalone Agent Plugins 1.1.0 artifact (plugin.json).",
-      "$ref": "https://agent-spec.dev/schemas/plugin.schema.json"
+      "items": { "$ref": "#/$defs/PluginMount" }
     },
 
     "model": {
-      "description": "Default LLM and modality contract. Optional when the harness owns model selection or when top-level `workflow` delegates all LLM work to sub-agents.",
+      "description": "Default LLM and modality contract.",
       "$ref": "#/$defs/ModelSpec"
     },
 
     "models": {
-      "description": "Optional named model pool for multi-model routing (`workflow`, `guardrails`, `eval`). Reserved key 'default' implicitly aliases `model`.",
+      "description": "Named model pool for multi-model routing (`workflow`, `guardrails`, `eval`). Key 'default' implicitly aliases `model`.",
       "type": "object",
       "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
       "additionalProperties": { "$ref": "#/$defs/ModelSpec" }
     },
 
     "harness": {
-      "description": "Node-level execution kernel. When combined with top-level `workflow`, serves only as the default inherited harness for sub-agents that omit their own `harness`.",
+      "description": "Node-level execution kernel. When combined with top-level `workflow`, acts as the default inherited harness for sub-agents that omit `harness`.",
       "type": "object",
       "additionalProperties": false,
       "required": ["adapter"],
@@ -55,87 +52,71 @@
         "adapter": {
           "type": "string",
           "pattern": "^([a-z0-9][a-z0-9_-]*|(acp|custom):[a-zA-Z0-9_.:-]+)$",
-          "description": "Canonical adapter id: omnigent, claude-sdk, agents-sdk, codex, cursor, antigravity, copilot, pi, <vendor>-native, acp:<slug>, or custom:<dotted>."
+          "description": "Canonical adapter id: claude-code (alias claude-sdk), codex, pi, deepseek-harness (alias dsh), omnigent, agents-sdk, cursor, copilot, antigravity, acp:<slug>, or custom:<dotted>."
         },
         "hermetic": {
           "type": "boolean",
           "default": true,
-          "description": "When true (default), isolates the harness from host-global skills, MCPs, and user memory (~/.claude, ~/.codex, ambient CLAUDE.md) so runs are reproducible."
+          "description": "Isolates session from host-global skills, MCPs, and user memory (~/.claude, ~/.codex, ~/.pi, ambient CLAUDE.md)."
+        },
+        "plugin_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enterprise governance lock: when true, forbids `@self` inline capability facets (`skills`, `mcp`, `tools`, `hooks`, `memory`, `rag`) so all capabilities must come from vetted `plugins:`."
         },
         "stateless": {
           "type": "boolean",
           "default": false,
-          "description": "When true, each invocation runs single-turn without retaining conversation history."
+          "description": "Single-turn mode without cross-turn history retention."
         },
-        "timeout": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 3600,
-          "description": "Turn/task wall-clock deadline in seconds."
-        },
-        "max_iterations": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 1000,
-          "description": "Maximum internal agent loop iterations per task."
-        },
+        "timeout": { "type": "integer", "minimum": 1, "default": 3600 },
+        "max_iterations": { "type": "integer", "minimum": 1, "default": 1000 },
         "retry": { "$ref": "#/$defs/RetryPolicy" },
         "compaction": {
-          "description": "Context window compaction policy. Governs in-process loops and cold cross-harness rebuilds; stateful external harnesses own live in-session compaction.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "trigger_threshold": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "maximum": 1,
-              "default": 0.8
-            },
-            "recent_window": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 5
-            }
+            "trigger_threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.8 },
+            "recent_window": { "type": "integer", "minimum": 0, "default": 5 }
           }
         },
         "config": {
           "type": "object",
-          "description": "Adapter-specific options validated against the target adapter's config schema.",
           "additionalProperties": true
         }
       }
     },
 
     "workflow": {
-      "description": "Optional graph-level orchestrator across sub-agents (potentially on heterogeneous harnesses) and deterministic tools. Nodes exchange explicit structured outputs/artifacts rather than private harness session state.",
+      "description": "Cross-agent / cross-harness control-plane orchestration graph.",
       "$ref": "#/$defs/WorkflowSpec"
     },
 
     "instructions": {
-      "description": "User-authored system prompt: inline text OR relative path to a .md file (e.g. AGENTS.md). Framework lifecycle instructions are appended at runtime.",
+      "description": "User-authored system prompt: inline text OR relative path to a .md file (e.g. AGENTS.md).",
       "type": "string"
     },
 
     "skills": {
-      "description": "Portable Agent Skills and /slash commands (`SKILL.md` directories or inline skill objects).",
+      "description": "`@self` inline overlay: Agent Skills and /slash commands.",
       "type": "array",
       "items": {
         "oneOf": [
-          { "type": "string", "minLength": 1, "description": "Relative path to a skill directory containing SKILL.md." },
+          { "type": "string", "minLength": 1 },
           { "$ref": "https://agent-spec.dev/schemas/skill.schema.json" }
         ]
       }
     },
 
     "mcp": {
-      "description": "First-class Model Context Protocol servers (Tools + Resources + Prompts), mapping 1:1 to Agent Plugins 1.1.0 `mcp.json`. Tool allowlists (`allowed_tools`) and proxy overrides live under `extensions['dev.agent-spec']`.",
+      "description": "`@self` inline overlay: Model Context Protocol servers (Tools, Resources, Prompts).",
       "type": "object",
       "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
       "additionalProperties": { "$ref": "https://agent-spec.dev/schemas/mcp.schema.json#/$defs/server" }
     },
 
     "tools": {
-      "description": "Platform-hosted capabilities bridged to any harness via HarnessBridge: builtins, OpenAI-shaped functions, and sub-agent delegations.",
+      "description": "`@self` inline overlay: Platform-bridged builtins, OpenAI-shaped functions, and sub-agent delegations.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -159,48 +140,46 @@
         },
         "agents": {
           "type": "array",
-          "description": "Allowlist of sub-agents callable dynamically by the model.",
           "items": { "$ref": "#/$defs/AgentDelegation" }
         }
       }
     },
 
+    "hooks": {
+      "description": "`@self` inline overlay: Lifecycle shell/command automation hooks (compatible with Claude Code / Codex / DSH `hooks.json`). Distinct from fail-closed `guardrails`.",
+      "$ref": "#/$defs/HooksSpec"
+    },
+
     "agents": {
-      "description": "Isolated sub-agent definitions (relative directory/YAML path or inline AgentSpec). Each sub-agent may run on its own `harness` and `model`.",
+      "description": "Isolated sub-agent definitions (relative directory/YAML path or inline AgentSpec). Same-harness plain sub-agents auto-optimize via Native Projection; cross-harness or sandbox-isolated sub-agents route via Runtime Bridging.",
       "type": "array",
       "items": {
         "oneOf": [
-          { "type": "string", "minLength": 1, "description": "Relative path to a sub-agent directory (containing agent.yaml) or YAML file." },
+          { "type": "string", "minLength": 1 },
           { "$ref": "#" }
         ]
       }
     },
 
     "memory": {
-      "description": "Pluggable episodic/semantic/procedural memory subsystem lowered onto Turn Envelope injection (`auto_inject`) and/or Reverse MCP tools (`agentic`).",
+      "description": "Pluggable memory subsystem attached via Turn Envelope (`auto_inject`) and/or Reverse MCP / Tool Bridge (`agentic`).",
       "$ref": "#/$defs/MemorySpec"
     },
 
     "rag": {
-      "description": "Pluggable enterprise knowledge retrieval, reranking, and RBAC-filtered corpus grounding lowered onto Turn Envelope (`passive`) and/or MCP tools/resources (`agentic`).",
+      "description": "Pluggable knowledge retrieval & reranking attached via Turn Envelope (`passive`) and/or Reverse MCP / Tool Bridge (`agentic`).",
       "$ref": "#/$defs/RagSpec"
     },
 
     "guardrails": {
-      "description": "Harness-agnostic runtime enforcement gates (ICSE 2026 AgentSpec: trigger -> CEL check / fn / prompt -> enforce).",
+      "description": "Fail-closed host runtime enforcement engine (CEL `rule` / `function` / `prompt`). Never downgraded to best-effort shell `hooks.json`.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "ask_timeout": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 86400,
-          "description": "Human-in-the-loop approval timeout in seconds (fail-closed to DENY on expiry)."
-        },
+        "ask_timeout": { "type": "integer", "minimum": 1, "default": 86400 },
         "mcp_enforcement": {
           "enum": ["auto", "gateway"],
-          "default": "auto",
-          "description": "'auto' uses native PreToolUse hooks when supported by the harness and falls back to routing external `mcp` servers through HarnessBridge's transparent MCP proxy so tool policies are never bypassed; 'gateway' forces proxy routing."
+          "default": "auto"
         },
         "labels": {
           "type": "object",
@@ -222,7 +201,7 @@
     },
 
     "sandbox": {
-      "description": "OS/container execution isolation and secretless L7 network/credential boundary.",
+      "description": "OS/container execution confinement and secretless L7 proxy.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -252,14 +231,9 @@
         "mask_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "env_passthrough": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "allow_network": { "type": "boolean", "default": true },
-        "egress_rules": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "description": "L7 allowlist rules: '[METHODS] host[/path-glob]'. Requires an isolating sandbox backend."
-        },
+        "egress_rules": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "credential_proxy": {
           "type": "array",
-          "description": "Host-bound secretless credential injection via the L7 egress proxy.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -280,7 +254,7 @@
     },
 
     "trajectory": {
-      "description": "ATIF v1.8 trajectory emission policy. Emitted documents carry `extra.fidelity` (`full_whitebox` | `bridged_events` | `tui_observed`) so SFT/RL pipelines filter out lossy black-box traces.",
+      "description": "ATIF v1.8 trajectory emission policy with fidelity grading.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -303,30 +277,30 @@
             ]
           }
         },
-        "redact": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "description": "Regex patterns scrubbed prior to sink emission."
-        },
-        "sink": {
-          "enum": ["jsonl", "jsonl.zstd", "otel-logs", "file"],
-          "default": "jsonl"
-        },
+        "redact": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "sink": { "enum": ["jsonl", "jsonl.zstd", "otel-logs", "file"], "default": "jsonl" },
         "path": { "type": "string" }
       }
     },
 
     "eval": {
-      "description": "Pluggable ATIF-driven evaluation & cross-harness benchmark suite (inline or relative YAML path).",
+      "description": "ATIF-driven evaluation & cross-harness benchmark matrix.",
       "oneOf": [
-        { "type": "string", "minLength": 1, "description": "Relative path to an external eval suite YAML." },
+        { "type": "string", "minLength": 1 },
         { "$ref": "#/$defs/EvalSpec" }
       ]
+    },
+
+    "x-harness": {
+      "description": "Optional per-harness vendor overlays (`claude-code`, `codex`, `pi`, `deepseek-harness`).",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+      "additionalProperties": { "$ref": "https://agent-spec.dev/schemas/plugin.schema.json#/$defs/VendorOverlay" }
     }
   },
 
   "$defs": {
-    "PluginImport": {
+    "PluginMount": {
       "oneOf": [
         { "type": "string", "minLength": 1 },
         {
@@ -334,13 +308,87 @@
           "additionalProperties": false,
           "required": ["ref"],
           "properties": {
-            "ref": { "type": "string", "minLength": 1 },
-            "version": { "type": "string" },
+            "ref": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Plugin locator: local path ('./plugins/sec'), open registry ('corp/rag@2.0.0'), or ecosystem-prefixed native plugin ('claude:...', 'codex:...', 'pi:...', 'dsh:...')."
+            },
+            "version": { "type": "string", "minLength": 1 },
             "integrity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-            "override": { "type": "boolean", "default": false },
+            "enabled": { "type": "boolean", "default": true },
             "with": {
               "type": "object",
-              "description": "Typed template parameters scoped to this imported plugin."
+              "description": "Typed plugin configuration validated against the plugin's `config_schema`."
+            },
+            "target_harness": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "uniqueItems": true,
+              "description": "Restricts this plugin mount to matching harness adapter IDs."
+            },
+            "on_mismatch": {
+              "enum": ["error", "warn_skip", "skip"],
+              "default": "error",
+              "description": "Policy when the plugin does not match the active harness: 'error' (fail-loud default), 'warn_skip' (skip & emit warning), or 'skip' (conditional skip for matrix runs)."
+            },
+            "on_partial_match": {
+              "enum": ["warn_degrade", "error", "silence"],
+              "default": "warn_degrade",
+              "description": "Policy when a hybrid plugin's core facets match but an optional vendor-enhancing facet is skipped."
+            },
+            "override": { "type": "boolean", "default": false }
+          }
+        }
+      ]
+    },
+
+    "HooksSpec": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "description": "Relative path to a `hooks.json` file." },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["events"],
+          "properties": {
+            "description": { "type": "string" },
+            "events": {
+              "type": "object",
+              "propertyNames": {
+                "enum": [
+                  "SessionStart",
+                  "UserPromptSubmit",
+                  "PreToolUse",
+                  "PostToolUse",
+                  "Stop",
+                  "SubagentStart",
+                  "SubagentStop"
+                ]
+              },
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["hooks"],
+                  "properties": {
+                    "matcher": { "type": "string" },
+                    "hooks": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["type", "command"],
+                        "properties": {
+                          "type": { "const": "command" },
+                          "command": { "type": "string", "minLength": 1 },
+                          "timeout": { "type": "integer", "minimum": 1 }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -352,11 +400,7 @@
       "additionalProperties": false,
       "required": ["name"],
       "properties": {
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "description": "LiteLLM provider-prefixed model id, e.g. anthropic/claude-sonnet-4-20250514, openai/gpt-5.4."
-        },
+        "name": { "type": "string", "minLength": 1 },
         "context_window": { "type": ["integer", "null"], "minimum": 1 },
         "reasoning_effort": { "enum": ["low", "medium", "high", "xhigh"] },
         "max_completion_tokens": { "type": "integer", "minimum": 1 },
@@ -378,10 +422,7 @@
             }
           }
         },
-        "connection": {
-          "type": "object",
-          "additionalProperties": { "type": "string" }
-        },
+        "connection": { "type": "object", "additionalProperties": { "type": "string" } },
         "auth": {
           "type": "object",
           "required": ["type"],
@@ -400,32 +441,17 @@
       "additionalProperties": false,
       "required": ["provider"],
       "properties": {
-        "provider": {
-          "type": "string",
-          "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$",
-          "description": "Memory backend adapter: builtin, mem0, reme, atommem, zep, pgvector, file, or custom:<dotted>."
-        },
-        "mount": {
-          "enum": ["hybrid", "auto_inject", "agentic"],
-          "default": "hybrid",
-          "description": "How memory attaches to harnesses: 'auto_inject' (Turn Envelope <untrusted_memory> recall + post-turn extraction), 'agentic' (Reverse MCP recall/store/forget tools), or 'hybrid' (both)."
-        },
+        "provider": { "type": "string", "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$" },
+        "mount": { "enum": ["hybrid", "auto_inject", "agentic"], "default": "hybrid" },
         "scopes": {
           "type": "array",
           "uniqueItems": true,
           "items": { "enum": ["per_session", "per_user", "cross_user"] },
           "default": ["per_session"]
         },
-        "write_policy": {
-          "enum": ["auto_extract", "explicit_tool", "readonly"],
-          "default": "auto_extract"
-        },
+        "write_policy": { "enum": ["auto_extract", "explicit_tool", "readonly"], "default": "auto_extract" },
         "top_k": { "type": "integer", "minimum": 1, "default": 5 },
-        "config": {
-          "type": "object",
-          "description": "Backend-specific connection/collection parameters (${VAR} expanded at deploy boundary).",
-          "additionalProperties": true
-        }
+        "config": { "type": "object", "additionalProperties": true }
       }
     },
 
@@ -434,16 +460,8 @@
       "additionalProperties": false,
       "required": ["provider", "sources"],
       "properties": {
-        "provider": {
-          "type": "string",
-          "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$",
-          "description": "Retriever backend: hybrid, codegraph, llamaindex, ragflow, dify, nim_retriever, or custom:<dotted>."
-        },
-        "mount": {
-          "enum": ["agentic", "passive", "hybrid"],
-          "default": "agentic",
-          "description": "'agentic' exposes knowledge_search/knowledge_read via Reverse MCP; 'passive' pre-retrieves on user turn into <untrusted_knowledge>; 'hybrid' enables both."
-        },
+        "provider": { "type": "string", "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$" },
+        "mount": { "enum": ["agentic", "passive", "hybrid"], "default": "agentic" },
         "sources": {
           "type": "array",
           "minItems": 1,
@@ -453,18 +471,14 @@
             "required": ["name", "index"],
             "properties": {
               "name": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
-              "index": { "type": "string", "minLength": 1, "description": "Index URI, collection id, or relative corpus path." },
+              "index": { "type": "string", "minLength": 1 },
               "description": { "type": "string" }
             }
           }
         },
         "top_k": { "type": "integer", "minimum": 1, "default": 8 },
-        "reranker": { "type": "string", "description": "Optional reranker model or provider id." },
-        "acl_passthrough": {
-          "type": "boolean",
-          "default": true,
-          "description": "Forward caller principal identity from host to retriever for document-level RBAC without exposing tokens inside the sandbox."
-        },
+        "reranker": { "type": "string" },
+        "acl_passthrough": { "type": "boolean", "default": true },
         "config": { "type": "object", "additionalProperties": true }
       }
     },
@@ -474,21 +488,9 @@
       "additionalProperties": false,
       "required": ["_type", "steps"],
       "properties": {
-        "_type": {
-          "type": "string",
-          "pattern": "^(sequential|fanout|router|loop|supervisor|custom:[a-zA-Z_][a-zA-Z0-9_.:]*)$",
-          "description": "Cross-agent / cross-harness graph topology."
-        },
-        "llm_name": {
-          "type": "string",
-          "description": "Controller model reference ('default', key in `models`, or LiteLLM id) for router/supervisor."
-        },
-        "max_loops": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 3,
-          "description": "Maximum review/refinement iterations for `loop` or `supervisor` topologies."
-        },
+        "_type": { "type": "string", "pattern": "^(sequential|fanout|router|loop|supervisor|custom:[a-zA-Z_][a-zA-Z0-9_.:]*)$" },
+        "llm_name": { "type": "string" },
+        "max_loops": { "type": "integer", "minimum": 1, "default": 3 },
         "max_retries": { "type": "integer", "minimum": 0 },
         "steps": {
           "type": "array",
@@ -499,22 +501,12 @@
             "required": ["id"],
             "properties": {
               "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
-              "agent": { "type": "string", "description": "Target sub-agent declared in `agents`." },
-              "tool": { "type": "string", "description": "Target deterministic tool declared in `tools`." },
+              "agent": { "type": "string" },
+              "tool": { "type": "string" },
               "depends_on": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
-              "isolation": {
-                "enum": ["shared", "worktree", "cow_sandbox", "readonly"],
-                "default": "shared",
-                "description": "Workspace isolation mode — parallel write branches should set 'worktree' or 'cow_sandbox'."
-              },
-              "when": {
-                "type": "string",
-                "description": "Optional CEL guard over upstream step outputs controlling conditional execution or loop exit."
-              },
-              "handoff_schema": {
-                "type": "object",
-                "description": "Optional JSON Schema enforced on this step's structured output before handing off across harnesses."
-              }
+              "isolation": { "enum": ["shared", "worktree", "cow_sandbox", "readonly"], "default": "shared" },
+              "when": { "type": "string" },
+              "handoff_schema": { "type": "object" }
             }
           }
         },
@@ -527,20 +519,11 @@
       "additionalProperties": false,
       "required": ["dataset", "evaluators"],
       "properties": {
-        "dataset": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Relative path to evaluation dataset (.jsonl or .yaml)."
-        },
-        "isolation": {
-          "enum": ["cow_sandbox", "worktree", "mock_writes"],
-          "default": "cow_sandbox",
-          "description": "Side-effect containment applied to every evaluation run."
-        },
+        "dataset": { "type": "string", "minLength": 1 },
+        "isolation": { "enum": ["cow_sandbox", "worktree", "mock_writes"], "default": "cow_sandbox" },
         "matrix": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Optional cross-harness x cross-model benchmark matrix.",
           "properties": {
             "harnesses": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
             "models": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
@@ -555,19 +538,11 @@
             "required": ["name", "type"],
             "properties": {
               "name": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
-              "type": {
-                "enum": [
-                  "trajectory_match",
-                  "llm_rubric",
-                  "rag_groundedness",
-                  "script",
-                  "custom"
-                ]
-              },
-              "model": { "type": "string", "description": "Judge model key in `models` or LiteLLM id." },
+              "type": { "enum": ["trajectory_match", "llm_rubric", "rag_groundedness", "script", "custom"] },
+              "model": { "type": "string" },
               "rubric": { "type": "string" },
-              "script": { "type": "string", "description": "Relative verification command/script for type='script'." },
-              "callable": { "type": "string", "description": "Dotted evaluator path for type='custom'." },
+              "script": { "type": "string" },
+              "callable": { "type": "string" },
               "min_score": { "type": "number", "minimum": 0, "maximum": 1 },
               "config": { "type": "object", "additionalProperties": true }
             }
@@ -597,10 +572,7 @@
             "mode": { "enum": ["sync", "async"], "default": "sync" },
             "pass_history": { "type": "boolean", "default": false },
             "max_sessions": { "type": "integer", "minimum": 1 },
-            "isolation": {
-              "enum": ["shared", "worktree", "cow_sandbox", "readonly"],
-              "default": "shared"
-            }
+            "isolation": { "enum": ["shared", "worktree", "cow_sandbox", "readonly"], "default": "shared" }
           }
         }
       ]
@@ -665,14 +637,7 @@
           "required": ["action"],
           "properties": {
             "action": {
-              "enum": [
-                "allow",
-                "ask",
-                "deny",
-                "redirect",
-                "invoke_action",
-                "llm_self_examine"
-              ]
+              "enum": ["allow", "ask", "deny", "redirect", "invoke_action", "llm_self_examine"]
             },
             "reason": { "type": "string" },
             "params": { "type": "object" }

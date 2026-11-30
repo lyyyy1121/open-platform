@@ -1,16 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agent-spec.dev/schemas/plugin.schema.json",
-  "title": "Plugin Block (Agent Plugins Specification 1.1.0)",
-  "description": "Conforms to the Agent Plugins open standard (https://github.com/agentplugins/agent-plugins-spec),\nNOT Anthropic's Claude Code manifest. A plugin is a self-contained directory with a `plugin.json`\nmanifest at its root. The manifest is CLOSED: only $schema, name, displayName, version, description,\nauthor, homepage, repository, license, keywords, extensions are permitted at top level. Components\n(skills, MCP servers, hooks) are NOT declared inline — they are discovered from fixed locations:\nskills/<name>/SKILL.md, mcp.json, hooks.json. Required: $schema (const) + name.\n\nIn the composable spec, a `plugin:` block MAY wrap an agent image to make it a distributable\nAgent-Plugins plugin. The on-disk plugin.json is validated against this schema; component files\nare validated against their own schemas (skill.schema.json, mcp.schema.json).\n\nSource: spec/1.1.0.md (authoritative); schemas/1.1.0/plugin.schema.json.",
-  "$comment": "Mirrors https://agent-plugins.org/schemas/1.1.0/plugin.schema.json. Unknown top-level fields are non-fatal (report & ignore); all other violations are fatal. additionalProperties:false enforces the closed set here; a loader may soften 'unknown field' to non-fatal per §5.2.",
+  "title": "Agent Plugin Manifest & Authoring Spec (v0.1 / Agent Plugins 1.1.0)",
+  "description": "Root schema validates portable on-disk `plugin.json` manifests conforming strictly to Agent Plugins Specification 1.1.0 (closed top-level field set), while typing `extensions['dev.agent-spec']` for multi-harness compatibility, `config_schema` secret classification, dependencies, and extended capability facets. `#/$defs/PluginYaml` validates ergonomic `plugin.yaml` authoring manifests that compile down to `plugin.json`.",
   "type": "object",
   "additionalProperties": false,
   "required": ["$schema", "name"],
   "properties": {
     "$schema": {
-      "const": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
-      "description": "Canonical identifier of the plugin manifest schema for the targeted Agent Plugins version."
+      "const": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json"
     },
     "name": {
       "type": "string",
@@ -18,12 +16,27 @@
       "maxLength": 64,
       "pattern": "^[a-z0-9]",
       "not": { "pattern": "[^a-z0-9.-]|[.-]$|--|[.][.]" },
-      "description": "Portable plugin name. Lowercase alnum, hyphens, periods. Start/end alnum. No -- or ... Periods allowed."
+      "description": "Portable plugin identifier (lowercase alphanumeric, hyphens, periods)."
     },
     "displayName": { "type": "string" },
-    "version": { "type": "string", "description": "SemVer RECOMMENDED but not enforced." },
+    "version": { "type": "string" },
     "description": { "type": "string" },
-    "author": {
+    "author": { "$ref": "#/$defs/Author" },
+    "homepage": { "type": "string" },
+    "repository": { "type": "string" },
+    "license": { "type": "string" },
+    "keywords": { "type": "array", "items": { "type": "string" } },
+    "extensions": {
+      "type": "object",
+      "properties": {
+        "dev.agent-spec": { "$ref": "#/$defs/AgentSpecExtension" }
+      },
+      "additionalProperties": { "type": "object" }
+    }
+  },
+
+  "$defs": {
+    "Author": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -32,14 +45,163 @@
         "url": { "type": "string" }
       }
     },
-    "homepage": { "type": "string" },
-    "repository": { "type": "string" },
-    "license": { "type": "string", "description": "SPDX identifier RECOMMENDED." },
-    "keywords": { "type": "array", "items": { "type": "string" } },
-    "extensions": {
+
+    "ConfigOption": {
       "type": "object",
-      "description": "Client-specific manifest data keyed by reverse-domain extension namespace. Agent Plugins assigns no semantics to contents. Composable Agent Spec uses `extensions['dev.agent-spec']` to declare optional extended component paths (agents, functions, guardrails, workflow, sandbox).",
-      "additionalProperties": { "type": "object" }
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["string", "integer", "number", "boolean", "directory", "file"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "required": { "type": "boolean", "default": false },
+        "default": {},
+        "sensitive": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, value is treated as a secret: forbidden in prompts/skills/markdown and only injectable into MCP/hook process env or CredentialProxy."
+        }
+      }
+    },
+
+    "Compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spec_version": { "const": "0.1" },
+        "harnesses": {
+          "type": "object",
+          "description": "Map of canonical harness id -> SemVer range (e.g. {'claude-code': '>=2.1.0', 'pi': '>=0.80.4'}). When non-empty on a native plugin, restricts supported harnesses.",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_:-]*$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "required_capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "mcp_stdio",
+              "mcp_http",
+              "mcp_sse",
+              "ask_elicitation",
+              "llm_phase_hooks",
+              "native_sandbox"
+            ]
+          }
+        }
+      }
+    },
+
+    "VendorOverlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "false = optional enhancing facet (LSP, theme, UI metadata) degraded with warning on other harnesses; true = mandatory native code/feature (e.g. Pi TS extension) that errors on mismatch."
+        },
+        "lspServers": { "type": "object" },
+        "apps": { "type": "object" },
+        "extensions": { "type": "array", "items": { "type": "string" } },
+        "themes": { "type": "array", "items": { "type": "string" } },
+        "outputStyles": { "type": "array", "items": { "type": "string" } },
+        "cordis": { "type": "array", "items": { "type": "object" } },
+        "settings": { "type": "object" }
+      }
+    },
+
+    "AgentSpecExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spec_version": { "const": "0.1" },
+        "dependencies": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "config_schema": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "$ref": "#/$defs/ConfigOption" }
+        },
+        "compatibility": { "$ref": "#/$defs/Compatibility" },
+        "contributes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "skills": { "type": "array" },
+            "mcp": { "type": "object" },
+            "tools": { "type": "object" },
+            "hooks": { "type": ["string", "object"] },
+            "memory": { "type": "object" },
+            "rag": { "type": "object" },
+            "guardrails": { "type": "object" },
+            "agents": { "type": "array" }
+          }
+        },
+        "x-harness": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "additionalProperties": { "$ref": "#/$defs/VendorOverlay" }
+        }
+      }
+    },
+
+    "PluginYaml": {
+      "title": "Authoring Plugin Manifest (plugin.yaml)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spec_version", "name"],
+      "properties": {
+        "spec_version": { "const": "0.1" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]",
+          "not": { "pattern": "[^a-z0-9.-]|[.-]$|--|[.][.]" }
+        },
+        "version": { "type": "string" },
+        "description": { "type": "string" },
+        "license": { "type": "string" },
+        "author": { "$ref": "#/$defs/Author" },
+        "dependencies": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "config_schema": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "$ref": "#/$defs/ConfigOption" }
+        },
+        "compatibility": { "$ref": "#/$defs/Compatibility" },
+        "skills": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              { "$ref": "https://agent-spec.dev/schemas/skill.schema.json" }
+            ]
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
+          "additionalProperties": { "$ref": "https://agent-spec.dev/schemas/mcp.schema.json#/$defs/server" }
+        },
+        "tools": { "type": "object" },
+        "hooks": { "type": ["string", "object"] },
+        "memory": { "type": "object" },
+        "rag": { "type": "object" },
+        "guardrails": { "type": "object" },
+        "agents": { "type": "array" },
+        "x-harness": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "additionalProperties": { "$ref": "#/$defs/VendorOverlay" }
+        }
+      }
     }
   }
 }

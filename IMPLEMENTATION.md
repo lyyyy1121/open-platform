@@ -1,353 +1,203 @@
-# Composable Agent Platform — Architecture & Detailed Design
+# Composable Agent Platform 架构与适配实现设计（v0.1）
 
-This document defines the production architecture that compiles `agent.yaml` into native harness bundles (`agentspec build`), live governed sessions (`agentspec run`), and cross-harness benchmark runs (`agentspec eval`), collapsing **$M$ capability ecosystems $\times$ $N$ execution harnesses** into **$M + N$**.
-
----
-
-## 0. Architectural Thesis: $M \times N \rightarrow M + N$ via Five Physical Seams
-
-External harnesses (`claude-sdk`, `codex`, `cursor`, `pi`, `acp:*`, `*-native`) run compiled multi-step loops in isolated processes — they are **not** whitebox Python libraries whose internal step #15 prompt can be monkey-patched in memory.
-
-Every pluggable block in `agent.yaml` is therefore designed to lower deterministically onto the **five physical seams** that real harnesses expose:
-
-| Physical Seam | What Crosses This Seam | Spec Blocks Lowered Here |
-|---|---|---|
-| **1. Turn Envelope** | Pre-turn composed instructions & `<untrusted_*>` context; post-turn output & async extraction | `instructions`, `memory(auto_inject)`, `rag(passive)`, `guardrails(request/response)` |
-| **2. MCP Protocol Bus** | Tools, Resources, Prompts (`HarnessBridge` Reverse MCP + Transparent MCP Proxy) | `mcp`, `tools(builtins/functions/agents)`, `memory(agentic)`, `rag(agentic)` |
-| **3. Workspace Staging** | Hermetic session config, `SKILL.md`, `plugin.json`, `.mcp.json`, isolated git worktrees | `plugin`, `skills`, `harness(hermetic)`, `workflow(isolation)` |
-| **4. Lifecycle Hook IPC** | `PreToolUse` / `PostToolUse` / ACP permission callbacks over local UDS/HTTP | `guardrails(tool_call/tool_result)` on vendor-native tools (`Bash`, `Edit`) |
-| **5. OS Sandbox & L7 Proxy** | Process namespace (`bwrap`/`seatbelt`/container) + MITM egress & credential swap | `sandbox(read/write/mask/egress_rules/credential_proxy)`, Wire-protocol gateway shim |
+本文档说明 `agentspec` 的校验编译器、插件转换器、本地运行时桥接服务以及跨语言/多底座 Adapter SPI 的实现设计。
 
 ---
 
-## 1. Core Class Model
+## 1. 跨语言 Adapter SPI 与接入架构
+
+参考 Omnigent 的进程隔离架构（`process_manager` + 标准进程间协议），**Adapter SPI 规范定义为协议与文件契约，不绑定特定编程语言**：
+
+1. **配置生成契约（Config Generation）**：
+   编译器校验并合并 `agent.yaml` 与 `plugins:` 后产出确定性的 `AgentPlan` 数据结构。目标 Harness 适配器将其生成为该底座原生的工作目录配置文件（如 Claude Code 的 `.claude-plugin/` 与 `.mcp.json`、Codex 的 `CODEX_HOME/config.toml`、Pi 的 `package.json` 与扩展脚本、DeepSeek Harness 的 `agent.cordis.yml` 与 `--patch` 覆盖文件）。
+2. **运行时通信契约（Wire Protocol SPI）**：
+   - **宿主 $\rightarrow$ 底座进程**：通过各底座标准 CLI 流式协议（Claude `stream-json`、Codex `exec --json` / `app-server`、Pi `--mode rpc` JSONL、DSH JSON-RPC SDK，或通用 ACP `stdio` JSON-RPC）收发消息与事件，因此 Node.js（Claude Code、DSH、Pi）和 Rust（Codex）底座均直接以各自原生进程运行，无需将其重写为 Python。
+   - **底座进程 $\rightarrow$ 宿主服务（`HarnessBridge`）**：宿主在本地启动轻量 HTTP 服务，暴露标准 MCP JSON-RPC 接口（`POST /mcp`，承载 `memory`、`rag`、自定义 `functions` 与跨底座子 Agent 调用）和钩子回调接口（`POST /hooks/evaluate`，供原生工具执行前校验 `guardrails`）。
+   - 当前仓库中的 `agentspec/` Python 包是该协议契约的参考实现；未来使用 Rust 或 Node.js 实现宿主时，直接消费同一套 JSON Schema 与本地 HTTP/MCP 协议。
+
+3. **底座自身原生插件的加载边界**：
+   平台**不重写**各底座内部的插件运行时加载器。对 `.claude-plugin`、`.codex-plugin`、Pi Package、DSH Bundle 等原生包，编译器仅静态读取其包清单（`plugin.json` / `package.json` 中的 `engines`、`compatibility`、`userConfig`）完成**格式、参数与版本号匹配校验**，校验通过后生成原生挂载参数交由目标底座自身的 Loader 加载运行。
+
+---
+
+## 2. 核心类图
 
 ```mermaid
 classDiagram
     direction TB
 
-    %% ===== Layer 1: Composable Spec AST =====
-    class AgentSpec {
-        +int spec_version
-        +str name
+    class LoadedPluginPackage {
+        +str plugin_id
+        +str kind  "open | hybrid | native | self"
         +str? version
-        +PluginImport[] uses
-        +PluginManifest? plugin
-        +ModelSpec? model
-        +Map~str,ModelSpec~ models
-        +HarnessSpec? harness
-        +WorkflowSpec? workflow
-        +str? instructions
-        +SkillSource[] skills
-        +Map~str,McpServerSpec~ mcp
-        +ToolsSpec tools
-        +SubAgentSource[] agents
-        +MemorySpec? memory
-        +RagSpec? rag
-        +GuardrailsSpec? guardrails
-        +SandboxSpec? sandbox
-        +TrajectorySpec? trajectory
-        +EvalSource? eval
+        +dict config_schema
+        +frozenset~str~ sensitive_keys
+        +dict compatibility_harnesses
+        +SkillBundle[] skills
+        +dict mcp_servers
+        +dict tools
+        +dict hooks
+        +dict? memory
+        +dict? rag
+        +dict? guardrails
+        +dict vendor_overlays
     }
 
-    AgentSpec *-- "0..*" AgentSpec : agents (isolated)
-
-    %% ===== Layer 2: Compiler, Capability Matrix & Immutable IR =====
     class SpecCompiler {
-        +resolve_uses(raw: AgentSpec, resolver: PluginResolver) AgentSpec
-        +compile(spec: AgentSpec, registry: HarnessRegistry, strict: bool) AgentPlan
+        +compile_file(spec_path, harness_override?, host_probes?) tuple~AgentPlan?, DiagnosticReport~
+    }
+
+    class PluginPackager {
+        +query_compatible_plugins(plugin_dirs, harness_id, harness_version?) list
+        +export_plugin_for_target(plugin_dir, target, out_dir, target_harness_version?) Path[]
     }
 
     class AgentPlan {
-        <<immutable IR>>
+        +str spec_version
         +str name
-        +str resolved_instructions
-        +Map~str,ModelSpec~ model_pool
-        +HarnessBinding? harness
-        +WorkflowGraph? workflow
-        +ResolvedMcpPlan mcp_plan
-        +ResolvedToolSet bridged_tools
+        +str adapter_id
+        +bool hermetic
+        +bool plugin_only
         +SkillBundle[] skills
-        +MemoryPlan? memory_plan
-        +RagPlan? rag_plan
+        +McpServerPlan[] mcp_servers
+        +FunctionToolPlan[] functions
+        +SubAgentDelegationPlan[] delegations
         +CompiledPolicy[] policies
-        +SandboxSpec sandbox
-        +TrajectoryPlan trajectory_plan
-        +EvalPlan? eval_plan
-        +Map~str,AgentPlan~ sub_plans
+        +dict? memory
+        +dict? rag
+        +dict? workflow
+        +requires_runtime_bridge() bool
+    }
+
+    SpecCompiler --> LoadedPluginPackage : 解析并合并插件
+    SpecCompiler --> AgentPlan : 输出编译计划
+
+    class HarnessRegistry {
+        +register(adapter: HarnessAdapter)
+        +get(adapter_id: str) HarnessAdapter
     }
 
     class HarnessAdapter {
-        +str adapter_id
+        <<SPI>>
         +HarnessCapabilities capabilities
-        +JSONSchema config_schema
-        +stage(plan: AgentPlan, dir: Path, bridge: BridgeEndpoints?) StagedLayout
-        +build_executor(plan: AgentPlan, layout: StagedLayout) Executor
+        +probe_host() HostReadiness
+        +stage(plan: AgentPlan, out_dir: Path, bridge_url?, bridge_token?) StagedBundle
+        +build_executor(plan: AgentPlan, staged: StagedBundle, mock_llm: bool) Executor
     }
 
-    class HarnessCapabilities {
-        +IntegrationMode mode
-        +bool handles_tools_internally
-        +tuple~str~? model_prefixes
-        +bool supports_custom_gateway
-        +bool supports_llm_phase_hooks
-        +bool supports_native_mcp_hooks
-        +TraceFidelity trace_fidelity
-    }
+    class ClaudeCodeAdapter
+    class CodexAdapter
+    class PiAdapter
+    class DeepSeekHarnessAdapter
 
-    SpecCompiler --> AgentSpec : 3-pass validate
-    SpecCompiler --> HarnessAdapter : negotiate capabilities
-    SpecCompiler --> AgentPlan : emits
-    HarnessAdapter *-- "1" HarnessCapabilities
-
-    %% ===== Layer 3: Pluggable Ecosystem Providers (M) =====
-    class MemoryProvider {
-        <<SPI: mem0 | reme | zep | pgvector | file>>
-        +recall(query: str, scopes: ScopeCtx, top_k: int) MemoryItem[]
-        +store(items: MemoryItem[], scopes: ScopeCtx)
-        +forget(key_or_query: str, scopes: ScopeCtx)
-    }
-
-    class RagProvider {
-        <<SPI: hybrid | codegraph | ragflow | dify | nim>>
-        +retrieve(query: str, sources: str[], principal: Principal?, top_k: int) Chunk[]
-        +read_source(uri: str, principal: Principal?) str
-    }
-
-    class EvaluatorPlugin {
-        <<SPI: trajectory_match | llm_rubric | rag_groundedness | script>>
-        +evaluate(case: EvalCase, output: str, trajectory: ATIFTrajectory) EvalScore
-    }
-
-    %% ===== Layer 4: Runtime, Bridge & Governance =====
-    class Runnable {
-        <<protocol>>
-        +run_turn(session: SessionState, user_input: Content) AsyncIterator~RuntimeEvent~
-        +interrupt(session_id: str) bool
-        +close(session_id: str)
-    }
+    HarnessRegistry *-- "1..*" HarnessAdapter
+    HarnessAdapter <|-- ClaudeCodeAdapter
+    HarnessAdapter <|-- CodexAdapter
+    HarnessAdapter <|-- PiAdapter
+    HarnessAdapter <|-- DeepSeekHarnessAdapter
 
     class SingleAgentRuntime {
         +AgentPlan plan
-        +Executor executor
-        +WorkspaceStager stager
-        +HarnessBridge? bridge
-        +MemoryProvider? memory
-        +RagProvider? rag
         +GuardrailEngine guardrails
-        +ATIFEmitter trajectory
+        +ATIFEmitter emitter
+        +run_turn(user_input: str) TurnRunResult
     }
 
     class WorkflowRuntime {
-        +WorkflowGraph graph
-        +Map~str,Runnable~ step_runners
-        +WorktreeManager isolation_mgr
-        +ATIFEmitter trajectory
+        +AgentPlan plan
+        +run_turn(user_input: str) TurnRunResult
     }
 
     class HarnessBridge {
-        +ReverseMcpGateway mcp_gateway
-        +HookIpcServer hook_server
+        +InMemoryStoreProvider? memory
+        +LocalCorpusRagProvider? rag
+        +GuardrailEngine guardrails
+        +handle_mcp_rpc(req: dict) dict
+        +handle_hook_ipc(payload: dict) dict
     }
 
-    class EvalRunner {
-        +EvalPlan plan
-        +EvaluatorPlugin[] evaluators
-        +run_matrix(plan: AgentPlan) BenchmarkReport
-    }
-
-    Runnable <|.. SingleAgentRuntime
-    Runnable <|.. WorkflowRuntime
-    WorkflowRuntime o-- "1..*" Runnable : orchestrates across harnesses
-    SingleAgentRuntime *-- "0..1" HarnessBridge
-    SingleAgentRuntime o-- "0..1" MemoryProvider
-    SingleAgentRuntime o-- "0..1" RagProvider
-    EvalRunner --> Runnable : drives under cow_sandbox
-    EvalRunner o-- "1..*" EvaluatorPlugin : scores ATIF traces
+    SingleAgentRuntime --> HarnessAdapter : 生成配置并启动子进程
+    SingleAgentRuntime *-- HarnessBridge : 提供本地 /mcp 与 /hooks/evaluate
+    WorkflowRuntime o-- "1..*" SingleAgentRuntime : 调度多步骤子 Agent
 ```
 
 ---
 
-## 2. Core Flowcharts & Sequence Diagrams
+## 3. 核心流程图与时序图
 
-### 2.1 Compile, Capability Negotiation & Three-Command Pipeline (`build` / `run` / `eval`)
+### 3.1 校验、插件筛选转换、构建与运行流程
 
 ```mermaid
 flowchart TD
-    A[agent.yaml + Local Bundle] --> B[SpecLoader: YAML 1.2 Parse]
-    U[uses: Plugin Packs] --> C[PluginResolver: Merge & Provenance]
-    B --> C
-    C --> P1[Pass 1 · JSON Schema Validation]
-    P1 --> ENV[Deploy-Boundary Secret Binding<br/>Expand $ENV · Defer $PLUGIN_ROOT/$PLUGIN_DATA]
-    ENV --> P2[Pass 2 · Semantic & Isolation Pass<br/>Tool/Memory/RAG collisions · Workflow DAG & isolation · Containment]
-    P2 --> P3[Pass 3 · Harness Capability & Security Gate<br/>Model/gateway lock-in · Hookable phases · Auto MCP proxy routing]
-    P3 --> PLAN([Immutable AgentPlan IR])
+    A[agent.yaml + plugins 包目录] --> B[YAML 1.2 解析与 JSON Schema 校验]
+    B --> C[读取插件清单并合并配置<br/>校验 config_schema · 拦截机密参数写入提示词 · 检查 plugin_only]
+    C --> D[引用完整性与重名检查<br/>工具/记忆/RAG 命名冲突 · 子 Agent 调用方式判定 · Workflow 环检测]
+    D --> E[底座能力与 SemVer 版本兼容检查<br/>匹配插件支持的底座与本机实装 CLI 版本]
 
-    PLAN -->|agentspec build --target| EMIT[WorkspaceStager: Emit Static Native Bundle<br/>.claude-plugin / .codex / .pi / mcp.json / hooks.json]
-    PLAN -->|agentspec run / serve| TOPO{plan.workflow?}
-    PLAN -->|agentspec eval| EVAL[EvalRunner: Spawn Matrix Runs<br/>in cow_sandbox -> Score ATIF v1.8 -> Check Gates]
+    E -->|校验失败| ERR([输出错误位置、冲突原因与修复建议 · Exit 1])
+    E -->|校验通过| PLAN([AgentPlan 编译结果])
 
-    TOPO -->|Yes: Cross-Harness DAG| WF[WorkflowRuntime<br/>Per-step worktree/sandbox + structured HandoffSchema]
-    TOPO -->|No: Atomic Agent| SA[SingleAgentRuntime]
+    PLAN -->|agentspec build| BLD[生成目标 Harness 原生配置目录<br/>claude-code / codex / pi / deepseek-harness]
+    PLAN -->|agentspec run| RUN{是否声明顶层 workflow?}
+    RUN -->|是| WF[WorkflowRuntime 按步骤调度子 Agent]
+    RUN -->|否| SA[SingleAgentRuntime]
     WF --> SA
-    EVAL --> TOPO
-
-    SA --> LOOP{executor.handles_tools_internally?}
-    LOOP -->|False: Whitebox Loop<br/>omnigent / agents-sdk| DIRECT[In-Process Loop · fidelity=full_whitebox]
-    LOOP -->|True: Closed CLI / SDK / ACP / Native<br/>claude-sdk · codex · pi · acp:* · *-native| BRIDGED[Hermetic Stage + HarnessBridge<br/>Reverse MCP + Transparent MCP Proxy + Hook IPC]
+    SA --> EXEC[启动本地 HarnessBridge -> 生成隔离运行目录 -> 拉起底座进程 -> 输出 ATIF v1.8 轨迹]
 ```
 
-### 2.2 Cross-Harness Turn Execution Across All Five Physical Seams
+### 3.2 单回合运行与工具/策略交互时序图
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Client as Caller / UI
+    participant Caller as 调用方
     participant RT as SingleAgentRuntime
-    participant MemRag as MemoryProvider & RagProvider
-    participant GE as GuardrailEngine (CEL / Fn / Prompt)
-    participant Bridge as HarnessBridge (MCP Gateway + Hook IPC)
-    participant Exec as External Harness (claude-sdk / codex / acp)
-    participant ExtMcp as External MCP Server
+    participant GE as GuardrailEngine
+    participant Bridge as HarnessBridge (本地 HTTP)
+    participant Proc as Harness 子进程 (Claude / Codex / Pi / DSH)
+    participant Child as 子 Agent 会话
     participant ATIF as ATIFEmitter
 
-    Client->>RT: run_turn(user_input, principal)
-    RT->>GE: evaluate(REQUEST, user_input)
-    opt memory.mount in (auto_inject, hybrid) or rag.mount in (passive, hybrid)
-        RT->>MemRag: recall(user_input) + retrieve(user_input, principal)
-        MemRag-->>RT: Wrap in <untrusted_memory> & <untrusted_knowledge>
-    end
+    Caller->>RT: run_turn(prompt)
+    RT->>GE: 校验用户输入 (phase="request")
+    RT->>Bridge: 启动本地 /mcp 与 /hooks/evaluate 服务
+    RT->>RT: 按需检索 Memory/RAG 并用 <untrusted_*> 包裹拼入输入
+    RT->>Proc: 生成隔离配置目录并启动底座子进程
 
-    RT->>Exec: Spawn/Reuse in Hermetic Dir + OS Sandbox + CredentialProxy
-
-    loop Multi-Step Reasoning Inside Harness
-        alt Seam 4: Harness-Native Tool (Bash / Edit)
-            Exec->>Bridge: PreToolUse Hook IPC (tool, args)
-            Bridge->>GE: evaluate(TOOL_CALL, tool, args)
-            GE-->>Bridge: ALLOW | REDIRECT(args) | ASK | DENY
-            Bridge-->>Exec: Hook Decision
-            Exec->>Bridge: PostToolUse Hook IPC (result)
-            Bridge->>GE: evaluate(TOOL_RESULT, result)
-        else Seam 2a: Platform Tool / Agentic Memory / Agentic RAG / Sub-Agent
-            Exec->>Bridge: MCP tools/call (memory_recall | knowledge_search | arxiv_search | synthesizer)
-            Bridge->>GE: evaluate(TOOL_CALL, name, args)
-            Bridge->>MemRag: Execute Memory / RAG (with host RBAC principal) or Tool / Child Runnable
-            Bridge->>GE: evaluate(TOOL_RESULT, output)
-            Bridge-->>Exec: Sanitized MCP Result
-        else Seam 2b: External `mcp` Server (when harness lacks native MCP hooks)
-            Exec->>Bridge: MCP tools/call via Transparent MCP Proxy
-            Bridge->>GE: evaluate(TOOL_CALL, mcp_tool, args)
-            Bridge->>ExtMcp: Forward tools/call
-            ExtMcp-->>Bridge: MCP Result
-            Bridge->>GE: evaluate(TOOL_RESULT, result)
-            Bridge-->>Exec: Policy-Cleared Result
+    loop 底座进程内多步工具调用
+        alt 调用底座自带工具 (Bash / shell / Edit)
+            Proc->>Bridge: Hook 脚本请求 POST /hooks/evaluate
+            Bridge->>GE: 校验策略 (支持放行 / 参数重写 redirect / 阻断 deny)
+            Bridge-->>Proc: 返回钩子裁决 JSON
+        else 调用平台工具 / Memory / RAG / 跨底座子 Agent
+            Proc->>Bridge: MCP 请求 POST /mcp (tools/call)
+            Bridge->>GE: 执行前策略校验与参数重写
+            alt 目标为跨底座子 Agent
+                Bridge->>Child: 在独立子目录启动目标底座执行任务
+                Child-->>Bridge: 返回结果与子 ATIF 轨迹
+            else 目标为 Memory / RAG / Function
+                Bridge->>Bridge: 调用对应后端 Provider 或函数
+            end
+            Bridge->>GE: 执行后结果校验 (phase="tool_result")
+            Bridge-->>Proc: 返回工具结果
         end
-        Exec-->>ATIF: Stream deltas, tool_calls, observations, usage
     end
 
-    Exec-->>RT: TurnComplete(response, usage)
-    RT->>GE: evaluate(RESPONSE, response) [incl. optional LLM_SELF_EXAMINE]
-    opt memory.write_policy == auto_extract
-        RT--)MemRag: Async post-turn episodic/fact extraction
-    end
-    RT->>ATIF: Redact secrets + stamp extra.fidelity -> flush ATIF v1.8
-    RT-->>Client: Final response
-```
-
-### 2.3 Cross-Harness `workflow` & `eval` Closed-Loop
-
-```mermaid
-flowchart LR
-    subgraph WF [WorkflowRuntime · Cross-Harness Orchestration]
-        S1[Step 1: plan<br/>claude-sdk + RAG] -->|Structured Handoff JSON| S2A[Step 2a: impl_api<br/>codex · isolation=worktree]
-        S1 -->|Structured Handoff JSON| S2B[Step 2b: impl_ui<br/>claude-sdk · isolation=worktree]
-        S2A & S2B --> S3[Step 3: verify<br/>Deterministic Tool Gate]
-        S3 --> S4[Step 4: cross_review<br/>pi / Gemini · readonly]
-        S4 -->|CEL when: rejected & loop < max_loops| S2A
-    end
-
-    WF -->|ATIF v1.8 Trajectory<br/>+ subagent_trajectories| ATIF[(ATIF Artifact)]
-    ATIF --> EV[EvalRunner<br/>trajectory_match · rag_groundedness · llm_rubric · gates]
-    ATIF -->|Filter: fidelity == full_whitebox| RL[SFT / RL Post-Training Pipeline]
-```
-
-### 2.4 Session Lifecycle State Machine
-
-```mermaid
-stateDiagram-v2
-    [*] --> CREATED
-    CREATED --> RUNNING : run_turn()
-
-    RUNNING --> AWAITING_APPROVAL : Guardrail ASK
-    AWAITING_APPROVAL --> RUNNING : Approved / Denied / Timeout(fail-closed)
-
-    RUNNING --> AWAITING_CLIENT_TOOL : FunctionTool(runtime="client")
-    AWAITING_CLIENT_TOOL --> RUNNING : Client submits output
-
-    RUNNING --> AWAITING_SUBAGENT : Async delegation (mode="async")
-    AWAITING_SUBAGENT --> RUNNING : Child inbox wake
-
-    RUNNING --> COMPACTING : Whitebox threshold or Harness CompactionStarted
-    COMPACTING --> RUNNING : CompactionComplete
-
-    RUNNING --> COMPLETED : TurnComplete
-    COMPLETED --> RUNNING : Next turn (when stateless == false)
-
-    RUNNING --> CANCELLED : interrupt() [cascades to active Child Runnables]
-    AWAITING_APPROVAL --> CANCELLED : interrupt()
-    AWAITING_CLIENT_TOOL --> CANCELLED : interrupt()
-    AWAITING_SUBAGENT --> CANCELLED : interrupt()
-    RUNNING --> FAILED : Unrecoverable ExecutorError
+    Proc-->>RT: 输出文本流与 Token 统计
+    RT->>GE: 校验最终回复 (phase="response")
+    RT->>Bridge: 异步写入新提取的会话记忆
+    RT->>ATIF: 敏感词脱敏并写出 trajectory.atif.json
+    RT-->>Caller: 返回运行结果
 ```
 
 ---
 
-## 3. Engineering Solutions to Real-World Cross-Harness Bottlenecks
+## 4. 前后端联动筛选与跨生态插件打包
 
-1. **Preventing Guardrail Bypass on External `mcp:` Servers**:
-   When `guardrails` defines `tool_call` / `tool_result` policies:
-   - On harnesses with native MCP hooks (`claude-sdk`, `codex`, `pi`, `cursor`), `WorkspaceStager` mounts external `mcp` servers directly and intercepts `mcp__<server>__<tool>` via `HookIpcServer`.
-   - On harnesses **without** native MCP hooks (`acp:*`, `copilot`, `antigravity`), `WorkspaceStager` rewrites staged MCP entries to point at `HarnessBridge.mcp_gateway`, which proxies `tools/call` through `GuardrailEngine` before forwarding upstream. Setting `proxy_mode: direct` on such a harness fails loud in Pass 3.
-2. **Eliminating Host Config & Dual-Brain Memory Contamination (`hermetic: true`)**:
-   By default, `WorkspaceStager` launches external harnesses in hermetic mode (`ClaudeAgentOptions(setting_sources=[])`, isolated `CODEX_HOME`, Pi `--no-context-files`), guaranteeing that only the `skills`, `mcp`, `memory`, and `rag` declared in `agent.yaml` are active.
-3. **Cross-Harness Session Impedance & Parallel Write Safety**:
-   Private session files cannot be shared between `claude-sdk` and `codex`. `WorkflowRuntime` enforces explicit `handoff_schema` outputs between steps and provisions per-step Git worktrees or copy-on-write overlays (`isolation: worktree | cow_sandbox`) on parallel `fanout` branches.
-4. **Protecting SFT/RL Data from Lossy Black-Box Traces (`extra.fidelity`)**:
-   `ATIFEmitter` stamps every emitted ATIF document with `extra.fidelity` derived from `HarnessCapabilities.trace_fidelity` (`full_whitebox`, `bridged_events`, or `tui_observed`). `EvalRunner` scores all three; training exporters accept `full_whitebox` only.
-5. **Single Compaction Owner & MCP Context Budget**:
-   Live in-session compaction is owned by stateful external harnesses (mirrored via `CompactionComplete`); `harness.compaction` runs only for whitebox loops and cold cross-harness transcript rebuilds. `mcp.<server>.extensions["dev.agent-spec"].allowed_tools` filters upstream tool schemas before they enter the prompt.
-6. **Gateway Protocol Shim vs Vendor Lock-In**:
-   Pass 3 rejects custom `base_url`/gateway configs on vendor-locked harnesses (`cursor`, `copilot`, `antigravity`). For gateway-capable harnesses with wire-protocol lock-in (e.g. `claude-sdk` speaking Anthropic Messages against an OpenAI-compatible vLLM/SGLang endpoint), the runtime mounts Omnigent's local wire-translation shim (`claude_gateway_shim.py`).
-
----
-
-## 4. Omnigent Reuse & Package Layout
-
-| Responsibility | Omnigent / Upstream Asset | Strategy |
-|---|---|---|
-| 25+ Harness `Executor` implementations & ACP catalog | `omnigent/inner/*_executor.py`, `acp_cli_harnesses.py` | **Reuse directly** |
-| Subprocess lifecycle & UDS/TCP IPC | `omnigent/runtime/harnesses/process_manager.py` | **Reuse directly** |
-| CEL compiler & bounded AST LRU cache | `omnigent/policies/builtins/cel.py` | **Reuse directly** |
-| OS sandboxes (`bwrap`, `seatbelt`) & `CredentialProxy` | `omnigent/inner/os_env.py`, `credential_proxy.py`, `egress/` | **Reuse directly** |
-| Anthropic ↔ OpenAI wire gateway shim | `omnigent/inner/claude_gateway_shim.py` | **Reuse directly** |
-| Legacy `inner/datamodel.py::AgentDef` | `omnigent/spec/omnigent.py` | **Bypass** (replaced by `AgentPlan`) |
-
-```text
-agent-spec/
-├── schema/                          # Draft 2020-12 JSON Schemas (normative contract)
-├── validator/
-│   └── agent_spec_validator.py      # YAML 1.2 + 3-pass CLI validator
-├── agentspec/                       # Platform core (10 focused modules)
-│   ├── types.py                     # Immutable AST (`AgentSpec`), IR (`AgentPlan`), `HarnessCapabilities`
-│   ├── loader.py                    # YAML 1.2 parser, `PluginResolver` (`uses:`), deploy-env binding
-│   ├── compiler.py                  # 3-pass validation + CEL predicate compilation -> `AgentPlan`
-│   ├── registry.py                  # `HarnessRegistry`, `MemoryProvider`, `RagProvider`, `EvaluatorPlugin` SPIs
-│   ├── stager.py                    # Unified `WorkspaceStager` (hermetic `run` staging + static `build` export)
-│   ├── bridge.py                    # `HarnessBridge` (Reverse MCP + Transparent MCP Proxy + Hook IPC)
-│   ├── memory_rag.py                # Dual-mount Envelope + MCP adapters for `memory` and `rag`
-│   ├── guardrails.py                # `GuardrailEngine` (CEL / Callable / Prompt + Elicitation)
-│   ├── trajectory_eval.py           # `ATIFEmitter` (fidelity-graded ATIF v1.8) + `EvalRunner` matrix
-│   └── runtime.py                   # `Runnable`: `SingleAgentRuntime` + cross-harness `WorkflowRuntime`
-├── tests/                           # Schema, compiler, capability, and regression tests
-└── examples/research-agent/         # End-to-end multi-harness reference bundle
-```
+1. **页面选择 Harness 后的插件联动筛选（`query_compatible_plugins` / `agentspec list-plugins`）**：
+   前端选定目标 `harness`（及部署环境实测的 `harness_version`）后，后台扫描插件仓库索引，自动过滤出 **① 通用插件** 与 **② 满足对应底座类型及 SemVer 版本要求（含 DSH `package.json -> engines.dsh`）的专属/混合插件**，同时在保存和发布接口再次调用 `SpecCompiler` 做服务端兜底校验。
+2. **跨生态插件转换打包（`export_plugin_for_target` / `agentspec build-plugin`）**：
+   对包含 `SKILL.md`、MCP 服务配置、命令型 `hooks.json` 与参数声明 `config_schema` 的插件包，支持一键导出为：
+   - **Claude Code 插件包**：生成 `.claude-plugin/plugin.json`（自动映射 `userConfig` 及 `engines.claude-code` 版本要求）、`.mcp.json`、`skills/`、`hooks/hooks.json`；
+   - **DeepSeek Harness Bundle 包**：生成带 `"engines": {"dsh": "<range>"}` 与 `"dsh": {"manifestVersion": 1, "bundle": {"patch": "./cordis.patch.yml"}}` 的 `package.json` 及对应的 `cordis.patch.yml`；
+   - **Codex 插件包**：生成符合 Agent Plugins 1.1.0 的根目录 `plugin.json` 与 `mcp.json`。

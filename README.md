@@ -1,51 +1,58 @@
-# agent-spec — Composable Open Agent Specification
+# agent-spec — 跨 Harness 可组装智能体规范与适配实现（v0.1）
 
-A harness-agnostic specification for assembling, generating, running, and evaluating AI agents. It reduces **$M$ capability ecosystems $\times$ $N$ execution harnesses** to **$M + N$** by lowering every pluggable block onto five universal physical seams (Turn Envelope, MCP Bus, Workspace Staging, Lifecycle Hooks, and OS Sandbox + L7 Proxy).
+一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 通过配置生成与本地 MCP/Hook 运行时桥接，可同时适配 **Claude Code、Codex、Pi、DeepSeek Harness** 等不同智能体运行环境。
+
+## 目录结构
 
 ```text
 agent-spec/
-├── SPEC.md                          # Normative specification & physical-seam contracts
-├── IMPLEMENTATION.md                # Architecture, class model, execution flows & engineering guards
-├── schema/                          # Draft 2020-12 JSON Schemas (conformance source of truth)
-│   ├── agent-spec.schema.json       # Top-level composable spec (model, harness, workflow, memory, rag, guardrails, eval)
-│   ├── plugin.schema.json           # plugin    -> Agent Plugins Specification 1.1.0 (plugin.json)
-│   ├── skill.schema.json            # skills    -> Agent Skills open standard (SKILL.md + /commands)
-│   ├── mcp.schema.json              # mcp       -> Agent Plugins 1.1.0 mcp.json (Tools, Resources, Prompts)
-│   ├── function-tool.schema.json    # tools     -> OpenAI function-calling JSON Schema
-│   └── trajectory.schema.json       # trajectory-> ATIF v1.8 (+ trace fidelity grading)
-├── validator/
-│   └── agent_spec_validator.py      # YAML 1.2 + 3-pass validator CLI (schema, compile, capability)
-├── tests/
-│   └── test_validator.py            # Automated positive & negative conformance suite
-└── examples/research-agent/         # Reference multi-harness bundle exercising every pluggable slot
-    ├── agent.yaml
-    ├── AGENTS.md
-    ├── plugin.json
-    ├── skills/deep-search/SKILL.md
-    └── evals/cases.jsonl
+├── SPEC.md                          # 规范定义文档 (v0.1)
+├── IMPLEMENTATION.md                # 编译器、运行时桥接服务与多底座 Adapter 架构设计
+├── VERIFICATION.md                  # Claude Code / Codex / Pi / DeepSeek Harness 适配与兼容性验证文档
+├── pyproject.toml                   # Python 包配置与 `agentspec` CLI 入口
+├── schema/                          # Draft 2020-12 JSON Schemas (v0.1)
+│   ├── agent-spec.schema.json       # 顶层智能体配置规范
+│   ├── plugin.schema.json           # 插件包清单规范 (兼容 Agent Plugins 1.1.0 + 参数声明 + 版本兼容约束)
+│   ├── skill.schema.json            # Agent Skills 技能与斜杠命令规范 (SKILL.md)
+│   ├── mcp.schema.json              # MCP 服务配置规范 (stdio / streamable-http / sse)
+│   ├── function-tool.schema.json    # OpenAI Function-Calling 工具规范
+│   └── trajectory.schema.json       # ATIF v1.8 运行轨迹规范
+├── agentspec/                       # 校验编译器、插件转换器、本地桥接服务与各 Harness Adapter
+│   ├── diagnostics.py               # 配置校验错误、插件版本不兼容提示与 SemVer 版本范围匹配
+│   ├── loader.py / compiler.py      # 多格式插件包读取与配置校验编译
+│   ├── plugin_packager.py           # 按 Harness 筛选兼容插件目录 & 跨生态插件包转换导出
+│   ├── guardrails.py / bridge.py    # 策略规则执行引擎与本地 MCP + Hook 回调服务
+│   ├── trajectory.py / runtime.py   # ATIF v1.8 轨迹记录与运行调度
+│   └── adapters/                    # claude_code.py · codex.py · pi.py · deepseek.py
+├── examples/
+│   ├── plugins/git-safety-mod/      # 通用与增强混合插件包示例
+│   ├── plugins/pi-ast-tools/        # Pi 专属扩展插件包示例
+│   ├── code-guardian/               # 同时支持生成四个 Harness 原生配置的样例
+│   └── research-agent/              # 含多模型、Memory、RAG 与跨底座评测配置的样例
+└── tests/
+    └── test_validator.py            # Schema 校验、兼容性检查、插件跨生态打包与运行闭环测试
 ```
 
-## First-Class Pluggable Slots ($M + N$)
+## 常用命令
 
-| Slot | Pluggable Ecosystem / Standard | Lowering Seam Across Harnesses |
-|---|---|---|
-| `uses` / `plugin` | Agent Plugins Specification 1.1.0 (`plugin.json`) | Compile-time merge / static bundle export |
-| `model` / `models` | LiteLLM (`provider/model` + modalities) | Gateway routing + wire-protocol shim |
-| `harness` | `omnigent`, `claude-sdk`, `codex`, `pi`, `acp:*`, `*-native` | `Executor` SPI + hermetic host isolation |
-| `workflow` | Cross-harness DAG (`sequential`, `fanout`, `router`, `loop`) | `WorkflowRuntime` + worktree isolation + structured handoff |
-| `skills` | Agent Skills (`SKILL.md` + `/slash` commands) | Workspace staging (`--plugin-dir` / `--skill` / MCP) |
-| `mcp` | Model Context Protocol (`mcp.json`) | Native mount + automatic transparent MCP proxy for guardrails |
-| `tools` + `agents` | OpenAI Function-Calling + isolated sub-agents | `HarnessBridge` Reverse MCP Server |
-| `memory` | `mem0`, `reme`, `atommem`, `zep`, `pgvector`, `file` | Turn Envelope (`<untrusted_memory>`) + Reverse MCP tools |
-| `rag` | `hybrid`, `codegraph`, `llamaindex`, `ragflow`, `dify`, `nim` | Turn Envelope (`<untrusted_knowledge>`) + RBAC-aware MCP tools |
-| `guardrails` | ICSE 2026 AgentSpec (`rule` CEL / `function` / `prompt`) | `Pre/PostToolUse` Hook IPC + MCP Gateway interception |
-| `sandbox` | `linux_bwrap`, `darwin_seatbelt`, `container` | Process wrapper + L7 `egress_rules` & `credential_proxy` |
-| `trajectory` + `eval` | Harbor ATIF v1.8 + `trajectory_match` / `rag_groundedness` / `llm_rubric` | Fidelity-graded ATIF ledger -> Cross-harness benchmark matrix |
-
-## Validate & Run Tests
+依赖：`pyyaml`、`jsonschema`、`referencing`（Python >= 3.11）：
 
 ```bash
-pip install pyyaml jsonschema referencing
-python validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
-python -m unittest discover -s tests -v
+# 1. 校验 agent.yaml（Schema 结构、插件参数、引用完整性与目标 Harness 兼容性）
+PYTHONPATH=. python3 -m agentspec validate --strict examples/code-guardian/agent.yaml
+
+# 2. 检查本机已安装的 claude / codex / pi / dsh 版本，并核对是否满足插件版本要求
+PYTHONPATH=. python3 -m agentspec doctor examples/code-guardian/agent.yaml
+
+# 3. 按选定的 Harness 与版本号筛选可用的兼容插件（供平台前后端联动调用）
+PYTHONPATH=. python3 -m agentspec list-plugins examples/plugins --harness claude-code --harness-version 2.1.332
+
+# 4. 将插件一键打包转换为 Claude Code (.claude-plugin)、Codex 或 DeepSeek Harness 格式
+PYTHONPATH=. python3 -m agentspec build-plugin examples/plugins/git-safety-mod --target all --out /tmp/exported-plugins
+
+# 5. 将同一份 agent.yaml 生成四个目标 Harness 的原生可运行目录
+PYTHONPATH=. python3 -m agentspec build examples/code-guardian/agent.yaml --target all --out /tmp/agentspec-out
+
+# 6. 运行回归测试
+PYTHONPATH=. python3 -m unittest discover -s tests -v
 ```

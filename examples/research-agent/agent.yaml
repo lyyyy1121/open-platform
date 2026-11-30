@@ -1,14 +1,8 @@
-spec_version: 1
+spec_version: "0.1"
 name: research-agent
 description: Researches a topic across the web, internal corpus, and arxiv, then synthesizes cited findings.
-version: 1.0.0
-
-plugin:
-  $schema: https://agent-plugins.org/schemas/1.1.0/plugin.schema.json
-  name: research-agent
-  version: 1.0.0
-  description: Composable multi-harness research agent plugin.
-  license: Apache-2.0
+version: 0.1.0
+license: Apache-2.0
 
 model:
   name: anthropic/claude-sonnet-4-20250514
@@ -26,7 +20,7 @@ models:
     name: openai/gpt-5.4-mini
 
 harness:
-  adapter: claude-sdk
+  adapter: claude-code
   hermetic: true
   timeout: 3600
   max_iterations: 100
@@ -76,7 +70,7 @@ tools:
       isolation: readonly
 
 agents:
-  - spec_version: 1
+  - spec_version: "0.1"
     name: synthesizer
     description: Synthesizes cited sources into a structured brief on a distinct vendor model.
     model:
@@ -151,7 +145,7 @@ eval:
   dataset: evals/cases.jsonl
   isolation: cow_sandbox
   matrix:
-    harnesses: [claude-sdk, omnigent, pi]
+    harnesses: [claude-code, pi, deepseek-harness, omnigent]
   evaluators:
     - name: citation_groundedness
       type: rag_groundedness

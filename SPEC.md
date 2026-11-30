@@ -1,132 +1,101 @@
-# Composable Agent Spec (`agent.yaml`)
+# Composable Agent Spec 规范文档（`spec_version: "0.1"`）
 
-An **agent** is assembled from independently-validatable, pluggable capability blocks — reducing **$M$ capability ecosystems $\times$ $N$ execution harnesses** to **$M + N$**.
+**Composable Agent Spec（`agent.yaml`）** 用于以声明式方式组装智能体，并将同一份智能体定义生成或运行在不同的执行底座（Harness，如 Claude Code、Codex、Pi、DeepSeek Harness）上。
 
-Every top-level block in `agent.yaml` satisfies two strict criteria:
-1. **Ecosystem Independence**: It represents an independent external ecosystem (or cross-harness coordination concern) rather than an internal knob of a single vendor harness.
-2. **Physical Seam Compilability**: Without patching closed-source harness binaries, it compiles deterministically onto one or more of the **Five Physical Seams** every harness exposes: **(1) Turn Envelope**, **(2) MCP Protocol Bus**, **(3) Workspace Staging**, **(4) Tool Lifecycle Hook IPC**, and **(5) OS Process Sandbox & L7 Egress Proxy**.
-
-The Draft 2020-12 JSON Schemas in `schema/` and the three-pass compiler check in `validator/agent_spec_validator.py` are the authoritative conformance source of truth.
+`schema/` 下的 Draft 2020-12 JSON Schema 是本规范的唯一结构校验依据。
 
 ---
 
-## 1. Standards & Ecosystem Alignment
+## 1. 核心概念关系：`Agent`、`Plugin` 与功能组件
 
-| Block | Pluggable Ecosystem / Standard | Authority / Reference |
+规范区分**软件包（Plugin）**与**包内具体功能组件（Skill / MCP / Tool / Hook 等）**：
+
+1. **功能组件（包里装的具体内容）**：
+   - **`skills`**：给模型阅读的操作规范与流程说明（`SKILL.md` Markdown 文档，可通过 `user_invocable: true` 同时暴露为 `/slash` 命令），本身不启动独立进程。
+   - **`mcp`**：遵循 Model Context Protocol 的外部工具或数据源服务（`stdio`、`streamable-http`、`sse`）。
+   - **`tools`**：通过 OpenAI Function-Calling JSON Schema 声明的函数工具、平台内置工具或可委派的子 Agent。
+   - **`hooks`**：在会话或工具生命周期节点执行的本地命令脚本（兼容 Claude Code / Codex `hooks.json` 命令子集）。
+   - **`memory` / `rag` / `guardrails`**：可插拔记忆存储、知识库检索与安全拦截策略。
+2. **`Plugin`（分发的软件包容器，`plugin.yaml` / `plugin.json`）**：
+   - 把业务相关的一组功能组件（例如 1 个 `SKILL.md` + 1 个 GitHub `MCP` + 1 条安全策略 + 所需参数声明 `config_schema` + 兼容底座版本要求 `compatibility`）打包成带版本号的可复用模块。
+3. **`Agent`（`agent.yaml`）**：
+   - 指定运行底座（`harness` / `workflow`）和模型（`model`），按顺序组装 `plugins:` 列表；
+   - 直接写在 `agent.yaml` 顶层的 `skills`、`mcp`、`tools` 等属于当前 Agent 自身的局部配置，合并在已引入 `plugins` 之上（当开启企业严格管控 `harness.plugin_only: true` 时，禁止散装局部配置，所有功能组件必须来自受控 `plugins` 包）。
+
+---
+
+## 2. 行业标准对齐
+
+| 字段 / 文件 | 遵循标准 | 说明 |
 |---|---|---|
-| `uses` / `plugin` | **Agent Plugins Specification 1.1.0** (`plugin.json`) | `agentplugins/agent-plugins-spec` |
-| `model` / `models` | **LiteLLM** model routing & multi-modal contract | LiteLLM / vLLM / SGLang / Gateways |
-| `harness` | **Execution Kernel SPI** (SDK, CLI, ACP, Native TUI) | Omnigent / Claude SDK / Codex / Pi / ACP |
-| `workflow` | **Cross-Harness Control-Plane Graph** | NeMo `_type` / LangGraph / Visual Canvas DAG |
-| `skills` | **Agent Skills** (`SKILL.md` + `/slash` commands) | `agentskills.io` |
-| `mcp` | **Model Context Protocol** (`mcp.json`: Tools, Resources, Prompts) | Agent Plugins 1.1.0 §7.2 + MCP |
-| `tools` | **OpenAI Function-Calling** + isolated sub-agent delegation | OpenAI Tools JSON Schema |
-| `memory` | **Episodic / Semantic / Procedural Memory** | Mem0 / ReMe / AtomMem / Zep / pgvector |
-| `rag` | **Enterprise Knowledge Retrieval & Reranking** | Hybrid / CodeGraph / LlamaIndex / RagFlow / NeMo |
-| `guardrails` | **AgentSpec Runtime Enforcement** (`trigger -> CEL -> enforce`) | ICSE 2026 (`arXiv:2503.18666`) + CEL |
-| `sandbox` | **OS/Container Isolation & Secretless L7 Proxy** | `bwrap` / Seatbelt / Containers / MITM Proxy |
-| `trajectory` | **ATIF v1.8** with trace-fidelity grading | Harbor RFC 0001 (`ATIF-v1.8`) |
-| `eval` | **ATIF-Driven Evaluation & Cross-Harness Matrix** | Ragas / Harbor / NeMo Evaluator |
+| `plugin.json` | Agent Plugins Specification 1.1.0 | 标准根目录插件清单；扩展元数据置于 `extensions["dev.agent-spec"]` |
+| `skills` | Agent Skills (`SKILL.md`) | 标准 YAML Frontmatter + Markdown 正文 |
+| `mcp` | Agent Plugins `mcp.json` / MCP | 标准 MCP 传输与 `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` 路径规则 |
+| `tools.functions` | OpenAI Function-Calling JSON Schema | 标准 `name`、`description`、`parameters` |
+| `guardrails` | AgentSpec (ICSE 2026) + CEL | `on` 触发阶段 + `check` 无副作用 CEL 表达式 + `enforce` 处置动作 |
+| `trajectory` | ATIF v1.8 | 标准步骤、工具调用观测、子代理轨迹嵌套与 `extra.fidelity` 完整度标记 |
+| `model` / `models` | LiteLLM 模型标识 | `provider/model-id` 格式 |
 
 ---
 
-## 2. Top-Level Structure
+## 3. 顶层字段结构（`agent.yaml` v0.1）
 
 ```yaml
-spec_version: 1                  # required (const 1)
-name: research-agent             # required ([a-zA-Z0-9_-]+)
-version: 1.0.0                   # optional SemVer
-description: What it does.       # optional summary
+spec_version: "0.1"              # 必填，固定为 "0.1"
+name: code-guardian              # 必填 ([a-zA-Z0-9_-]+)
+version: 0.1.0                   # 可选，SemVer
+description: 跨底座代码审查智能体
+license: Apache-2.0
 
-# 1. Composition In & Packaging Out (Agent Plugins 1.1.0)
-uses:          [ ... ]           # import external plugin packs into this spec
-plugin:        { ... }           # export THIS agent as a standard plugin.json bundle
+# 1. 插件包列表（支持通用插件、混合插件及指定底座的原生插件包）
+plugins:
+  - ref: ./plugins/git-safety-mod
+    with:
+      github_token: "${GITHUB_TOKEN}"
+  - ref: ../plugins/pi-ast-tools
+    on_mismatch: skip            # error(默认) | warn_skip | skip
 
-# 2. Execution Control Plane (Node Kernel vs Cross-Harness Graph)
-model:         { ... }           # default LLM + input/output modalities
-models:        { ... }           # optional named model pool (router / judge / steps)
-harness:       { ... }           # node-level adapter + hermetic isolation + compaction
-workflow:      { ... }           # optional cross-agent / cross-harness orchestration DAG
+# 2. 模型、执行底座与多智能体编排图
+model:         { ... }           # 默认主模型与输入/输出模态
+models:        { ... }           # 命名模型表（供 workflow 路由、策略或评测裁判引用）
+harness:       { ... }           # 执行底座 adapter、hermetic 隔离、plugin_only 与压缩阈值
+workflow:      { ... }           # [可选] 跨子 Agent 的有向无环图/循环编排
 
-# 3. Capabilities & Protocols
-instructions:  AGENTS.md         # user-authored prompt (inline text or relative .md path)
-skills:        [ ... ]           # SKILL.md directories or inline skills (unifies /commands)
-mcp:           { ... }           # first-class MCP servers (Tools + Resources + Prompts)
-tools:         { ... ]           # platform-bridged builtins, functions, and agent delegations
-agents:        [ ... ]           # isolated sub-agents (each with its own harness & model)
+# 3. 系统提示词与当前 Agent 局部组件
+instructions:  AGENTS.md         # 内联文本或相对 .md 路径
+skills:        [ ... ]           # SKILL.md 目录路径或内联对象
+mcp:           { ... }           # MCP 服务表
+tools:         { ... }           # builtins / functions / agents（子 Agent 调用白名单）
+hooks:         { ... }           # 本地命令钩子配置（hooks.json）
+agents:        [ ... ]           # 子 Agent 定义（独立目录路径或内联对象，默认隔离不继承父工具）
 
-# 4. Stateful Memory & Knowledge Grounding
-memory:        { ... }           # pluggable memory backend (auto_inject | agentic | hybrid)
-rag:           { ... }           # pluggable retriever, reranker & RBAC passthrough
+# 4. 可插拔记忆与知识检索
+memory:        { ... }           # provider(mem0/reme/pgvector/builtin) + mount(auto_inject|agentic|hybrid)
+rag:           { ... }           # provider(hybrid/codegraph/ragflow/...) + sources + acl_passthrough
 
-# 5. Governance, Isolation & Evolution Closed-Loop
-guardrails:    { ... }           # CEL rules, callables, or LLM judges (+ MCP proxy guard)
-sandbox:       { ... }           # filesystem/network isolation + secretless credential_proxy
-trajectory:    { ... }           # ATIF v1.8 recording, redaction & fidelity tagging
-eval:          { ... }           # offline dataset, evaluators & cross-harness benchmark matrix
+# 5. 安全护栏、沙箱与轨迹评测
+guardrails:    { ... }           # rule(CEL) / function / prompt 策略
+sandbox:       { ... }           # linux_bwrap / darwin_seatbelt / container + egress_rules + credential_proxy
+trajectory:    { ... }           # ATIF v1.8 记录字段、正则脱敏与输出方式
+eval:          { ... }           # 评测数据集、评估器与多底座对比矩阵
+x-harness:     { ... }           # 目标底座专属透传配置
 ```
-
-Only `spec_version` and `name` are required. YAML documents **must** be parsed with **YAML 1.2** boolean rules (`true`/`false` only — unquoted `on:` is always a string key).
 
 ---
 
-## 3. Block Specifications
+## 4. 关键机制说明
 
-### 3.1 `uses` & `plugin` — Ecosystem Assembly and Distribution
-- **`uses`**: Imports external plugin bundles (`"org/pack@1.2.0"` or `{ref, version, integrity, override, with}`). Singleton blocks follow *local-wins*; named collection entries fail loud on collision unless `override: true`. Scoped template inputs belong in `uses[].with` (no untyped top-level `params` bag).
-- **`plugin`**: Validates against `schema/plugin.schema.json` (Agent Plugins 1.1.0 closed manifest). Standard components emit to `skills/<name>/SKILL.md`, `mcp.json`, and `hooks.json`; extended `agent-spec` blocks (`agents`, `memory`, `rag`, `guardrails`, `workflow`, `eval`) are indexed under `extensions["dev.agent-spec"]`.
+### 4.1 `memory` 与 `rag` 的可插拔接入方式
+由于外部 CLI/SDK 底座（如 Claude Code、Codex）不在宿主内存里暴露内部多步推理过程，`memory` 与 `rag` 后端插件统一通过两种标准方式接入任意底座：
+- **回合前注入与回合后提取（`auto_inject` / `passive`）**：发给底座前检索相关记忆或知识片段，使用 `<untrusted_memory>` / `<untrusted_knowledge>` 标签包裹后追加到当轮输入；回合结束后异步提取新记忆入库（不在多步工具循环中途改写历史前缀，保持大模型 KV Cache 命中）。
+- **MCP 工具按需调用（`agentic`）**：由本地桥接服务自动将所选 `MemoryProvider` / `RagProvider` 暴露为 `memory_recall`、`memory_store`、`knowledge_search`、`knowledge_read` 标准工具，供模型在多步推理中途随时调用。
 
-### 3.2 `model`, `models`, `harness`, `workflow` — Orthogonal Control Plane
-- **`model` & `models`**: `ModelSpec` declares `name` (LiteLLM `provider/model`), `modalities` (`input` / `output`), `context_window`, `reasoning_effort`, `max_completion_tokens`, `connection`, `auth` (`api_key | provider | cli_login | oauth | databricks`), and `fallback_models`. `"default"` aliases top-level `model`.
-- **`harness` (Node-Level Kernel)**:
-  - `adapter`: `omnigent`, `claude-sdk`, `agents-sdk`, `codex`, `cursor`, `antigravity`, `copilot`, `pi`, `<vendor>-native`, `acp:<slug>`, or `custom:<dotted>`.
-  - `hermetic` (default `true`): Strips ambient host skills, user-global MCP configs, and local memory files (`~/.claude`, `~/.codex`, ancestor `CLAUDE.md`) so runs are deterministic across machines.
-  - `stateless` (default `false`): Single-turn execution without cross-turn history retention.
-  - `compaction` (`trigger_threshold`, `recent_window`): **Single Compaction Owner** — governs whitebox loops and cold cross-harness session rebuilds; stateful external harnesses manage live in-session compaction and emit `CompactionComplete`.
-- **`workflow` (Cross-Harness Graph Orchestrator)**:
-  - Sits **above** individual harnesses (`_type: sequential | fanout | router | loop | supervisor | custom:<dotted>`).
-  - Each step in `steps[]` binds **exactly one** `agent` (which may run on any `harness` + `model`) or deterministic `tool`, with `depends_on` DAG edges, `when` CEL guards, `isolation` (`shared | worktree | cow_sandbox | readonly`), and optional `handoff_schema` enforcing structured output contracts across heterogeneous harnesses.
-  - When `workflow` is present at top level, `WorkflowRuntime` owns the outer control loop; top-level `harness` (if present) serves solely as the default inherited kernel for sub-agents that omit `harness`.
+### 4.2 插件版本兼容与失配处理
+插件在 `compatibility`（或 DSH 原生包的 `engines.dsh`）中声明支持的底座及 SemVer 范围（例如 `claude-code: ">=2.1.0"`、`deepseek-harness: "^0.1.6"`）：
+- **编译校验**：检查插件支持的底座列表、MCP 传输协议支持度（如拦截在不支持 `sse` 的 `pi` 上挂载 `sse` MCP）、以及 `config_schema` 中标记 `sensitive: true` 的机密参数是否误写入提示词或 `SKILL.md`。
+- **宿主机版本预检（`doctor` / `run`）**：探测本机已安装底座的真实版本号并与插件 SemVer 范围比对。
+- **不匹配时的处置策略**：默认 `on_mismatch: error` 直接报错阻断并给出修复建议；对跨底座评测或可选增强包可显式设为 `warn_skip` 或 `skip`。
 
-### 3.3 `instructions`, `skills`, `mcp`, `tools`, `agents`
-- **`instructions`**: Portable user-authored prompt; framework lifecycle instructions are appended at runtime only.
-- **`skills`**: `SKILL.md` directories or inline objects (`schema/skill.schema.json`). `user_invocable: true` exposes `/<name>` slash commands; `model_invocable: true` enables autonomous model loading; vendor-specific fields live under `x-harness`.
-- **`mcp` (Top-Level Protocol Bus)**: Maps 1:1 to Agent Plugins `mcp.json` (`stdio | streamable-http | sse`, `schema/mcp.schema.json`), covering MCP Tools, Resources, and Prompts. `extensions["dev.agent-spec"]` supports `allowed_tools` (preventing context-window bloat) and `proxy_mode` (`auto | gateway | direct`).
-- **`tools` & `agents`**:
-  - `tools.builtins`: Platform tools (`web_search`, `web_fetch`, `web_read`, …).
-  - `tools.functions`: OpenAI function-calling schema (`schema/function-tool.schema.json`) with `runtime: server | client | command | http` and `x-vendor` extension slot.
-  - `agents` & `tools.agents`: Sub-agents are directory/YAML paths or inline `AgentSpec` objects, isolated by default (zero implicit tool/skill inheritance). `tools.agents` exposes allowlisted sub-agents for dynamic delegation (`mode: sync | async`, `isolation: shared | worktree | cow_sandbox | readonly`).
-
-### 3.4 `memory` & `rag` — Dual-Mount Stateful and Knowledge Ecosystems
-Because closed-loop CLI/SDK harnesses do not expose internal mid-turn Python memory hooks, `memory` and `rag` lower deterministically onto **Turn Envelope** + **Reverse MCP**:
-- **`memory`**:
-  - `provider`: `builtin | mem0 | reme | atommem | zep | pgvector | file | custom:<dotted>`.
-  - `mount`: `auto_inject` (pre-turn recall wrapped in `<untrusted_memory>` + post-turn async extraction), `agentic` (`memory_recall` / `memory_store` / `memory_forget` MCP tools), or `hybrid` (default — both).
-  - `scopes`: `per_session | per_user | cross_user`; `write_policy`: `auto_extract | explicit_tool | readonly`.
-- **`rag`**:
-  - `provider`: `hybrid | codegraph | llamaindex | ragflow | dify | nim_retriever | custom:<dotted>`.
-  - `mount`: `agentic` (default — exposes `knowledge_search` / `knowledge_read` MCP tools & resources for multi-hop mid-turn lookup), `passive` (pre-turn `<untrusted_knowledge>` grounding), or `hybrid`.
-  - `sources[]` (`{name, index, description}`), `reranker`, `top_k`, and `acl_passthrough: true` (host-side caller principal forwarding for document RBAC without leaking user tokens into the sandbox).
-
-### 3.5 `guardrails`, `sandbox`, `trajectory`, `eval` — Governance & Data Flywheel
-- **`guardrails`**:
-  - Three policy variants: `rule` (side-effect-free CEL `check` + `enforce`), `function` (callable path or `{path, arguments}`), and `prompt` (LLM classifier with `30`s default budget).
-  - **Anti-Bypass MCP Enforcement (`mcp_enforcement: auto | gateway`)**: When a harness lacks native `PreToolUse` hooks for external MCP calls, `auto` transparently routes declared `mcp:` servers through `HarnessBridge`'s MCP proxy so `tool_call` / `tool_result` policies cannot be bypassed.
-- **`sandbox`**: `none | auto | linux_bwrap | darwin_seatbelt | container`, `read_paths`, `write_paths` (`copy_on_write`), `mask_paths`, `env_passthrough`, `egress_rules`, and host-bound `credential_proxy` (real tokens never enter the sandbox).
-- **`trajectory` (ATIF v1.8 + Fidelity Grading)**: Emits `schema/trajectory.schema.json` documents stamped with `extra.fidelity`:
-  - `full_whitebox`: Exact per-LLM-call prompts, reasoning, cache metrics, and logprobs (safe for SFT/RL training).
-  - `bridged_events`: Complete tool-call/observation and turn usage via SDK/ACP/MCP bridges (valid for `eval`; filtered from raw token-level RL unless re-tokenized).
-  - `tui_observed`: Reconstructed from terminal/RPC mirror (for observability & outcome eval only).
-- **`eval` (Cross-Harness Evaluation Suite)**: Inline object or relative YAML path declaring `dataset` (`.jsonl`/`.yaml`), `isolation` (`cow_sandbox | worktree | mock_writes`), optional cross-benchmark `matrix` (`harnesses[]` × `models[]`), pluggable `evaluators[]` (`trajectory_match | llm_rubric | rag_groundedness | script | custom`), and pass/cost/latency `gates`.
-
----
-
-## 4. Security & Validation Invariants
-
-1. **Two-Stage Variable Resolution**: `${ENV_VAR}` resolves only at trusted deploy/build boundaries (never at runtime for tenant uploads); `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` resolve at workspace staging time and are forbidden in MCP `command`, `url`, and `headers`.
-2. **Untrusted Data Framing**: Recalled `memory` items, `rag` chunks, and MCP/tool outputs enter prompts inside explicit untrusted delimiters (`<untrusted_memory>`, `<untrusted_knowledge>`).
-3. **Fail-Loud Capability & Safety Checks**: `egress_rules` / `credential_proxy` on `sandbox.type: none`, vendor-locked gateway overrides (`cursor`, `copilot`), model-family mismatches, and `proxy_mode: direct` MCP servers that would bypass `guardrails` all fail at compile time.
-
-```bash
-python validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
-```
+### 4.3 `hooks` 与 `guardrails` 的职责边界
+- **`hooks`**：用于复用现有的格式化、日志记录等命令脚本；在部分底座（如 DeepSeek Harness 的 `hooks-claude-code`）中脚本异常默认记录日志并放行（Fail-Open），且不支持重写工具入参。
+- **`guardrails`**：由宿主进程内的 `GuardrailEngine` 执行，在 `request` 和 `tool_call` 阶段强制 **Fail-Closed（异常必阻断）**，支持跨底座工具名映射（`Bash` / `shell` / `bash`）与 `redirect` 参数重写。

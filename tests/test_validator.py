@@ -1,304 +1,445 @@
 #!/usr/bin/env python3
-"""Regression suite for Composable Agent Spec schemas and 3-pass compiler validator."""
+"""End-to-end test suite for Composable Agent Spec v0.1, Plugin Containers, 4 Adapters, Bridge IPC, and ATIF."""
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "validator"))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-import agent_spec_validator as v  # noqa: E402
+from agentspec.bridge import HarnessBridge  # noqa: E402
+from agentspec.compiler import (  # noqa: E402
+    MCP_SCHEMA_URI,
+    PLUGIN_SCHEMA_URI,
+    TRAJ_SCHEMA_URI,
+    SpecCompiler,
+    load_schema_registry,
+    validate_json_schema,
+)
+from agentspec.diagnostics import DiagnosticReport, satisfies_semver  # noqa: E402
+from agentspec.guardrails import GuardrailEngine  # noqa: E402
+from agentspec.plugin_packager import export_plugin_for_target, query_compatible_plugins  # noqa: E402
+from agentspec.registry import HarnessRegistry  # noqa: E402
+from agentspec.runtime import SingleAgentRuntime, WorkflowRuntime  # noqa: E402
+from agentspec.types import HostReadiness  # noqa: E402
 
 
-class AgentSpecValidatorTests(unittest.TestCase):
-    def _validate_yaml(self, content: str, extra_files: dict[str, str] | None = None) -> v.Report:
+class AgentSpecV01Tests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.reg = HarnessRegistry()
+        self.compiler = SpecCompiler(self.reg.capabilities_map())
+
+    def _compile_inline(
+        self,
+        yaml_text: str,
+        *,
+        extra_files: dict[str, str] | None = None,
+        harness_override: str | None = None,
+        host_probes: dict[str, HostReadiness] | None = None,
+    ) -> tuple[object, DiagnosticReport]:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            spec_file = base / "agent.yaml"
-            spec_file.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
+            spec_path = base / "agent.yaml"
+            spec_path.write_text(textwrap.dedent(yaml_text).lstrip(), encoding="utf-8")
             for rel, body in (extra_files or {}).items():
-                target = base / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(textwrap.dedent(body).lstrip(), encoding="utf-8")
-            return v.validate_spec_file(spec_file)
+                p = base / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(textwrap.dedent(body).lstrip(), encoding="utf-8")
+            return self.compiler.compile_file(spec_path, harness_override=harness_override, host_probes=host_probes)
 
-    def test_reference_research_agent_validates_strict(self) -> None:
-        report = v.validate_spec_file(ROOT / "examples" / "research-agent" / "agent.yaml")
-        self.assertTrue(report.is_valid(strict=True), [f.message for f in report.findings])
+    def test_all_json_schemas_are_valid_draft_2020_12(self) -> None:
+        for schema_file in sorted((ROOT / "schema").glob("*.json")):
+            Draft202012Validator.check_schema(json.loads(schema_file.read_text(encoding="utf-8")))
 
-    def test_removed_params_and_interaction_are_rejected(self) -> None:
-        for obsolete_key in ("params: { foo: 1 }", "interaction: { conversational: true }"):
-            bad = self._validate_yaml(
-                f"""
-                spec_version: 1
-                name: obsolete-test
-                {obsolete_key}
-                """
+    def test_reference_examples_validate_strict(self) -> None:
+        for rel in ("examples/code-guardian/agent.yaml", "examples/research-agent/agent.yaml"):
+            plan, report = self.compiler.compile_file(ROOT / rel)
+            self.assertIsNotNone(plan, [d.to_dict() for d in report.items])
+            self.assertTrue(report.is_valid(strict=True), [d.to_dict() for d in report.items])
+
+    def test_semver_range_evaluator(self) -> None:
+        self.assertTrue(satisfies_semver("2.1.332 (Claude Code)", ">=2.1.0"))
+        self.assertTrue(satisfies_semver("0.80.4", "^0.80.0"))
+        self.assertFalse(satisfies_semver("0.79.9", ">=0.80.4"))
+        self.assertFalse(satisfies_semver("2.0.9", ">=2.1.400"))
+
+    def test_plugin_harness_mismatch_emits_five_element_diagnostic(self) -> None:
+        pi_pkg_path = ROOT / "examples" / "plugins" / "pi-ast-tools"
+        _plan, report = self._compile_inline(
+            f"""
+            spec_version: "0.1"
+            name: bad-mount
+            harness:
+              adapter: codex
+            plugins:
+              - ref: {pi_pkg_path.name}
+            """,
+            extra_files={
+                f"{pi_pkg_path.name}/package.json": (pi_pkg_path / "package.json").read_text(encoding="utf-8"),
+                f"{pi_pkg_path.name}/extensions/ast.ts": (pi_pkg_path / "extensions" / "ast.ts").read_text(encoding="utf-8"),
+            },
+        )
+        self.assertFalse(report.is_valid())
+        err = report.errors[0]
+        self.assertEqual(err.code, "E_PLUGIN_HARNESS_MISMATCH")
+        self.assertIn("pi", err.expected)
+        self.assertIn("codex", err.actual)
+        self.assertTrue(bool(err.impact))
+        self.assertGreaterEqual(len(err.remediations), 2)
+        rendered = err.format_human()
+        self.assertIn("expect:", rendered)
+        self.assertIn("= help:", rendered)
+
+    def test_host_semver_preflight_blocks_outdated_harness_cli(self) -> None:
+        probes = {
+            "claude-code": HostReadiness(
+                adapter_id="claude-code",
+                binary_name="claude",
+                binary_path="/usr/local/bin/claude",
+                detected_version="2.0.5",
+                auth_ready=True,
+                status="ready",
             )
-            self.assertFalse(bad.is_valid(), f"Expected {obsolete_key} to be rejected")
-
-    def test_yaml12_unquoted_on_key_is_validated_not_coerced_to_bool(self) -> None:
-        bad = self._validate_yaml(
+        }
+        _plan, report = self._compile_inline(
             """
-            spec_version: 1
-            name: demo
-            guardrails:
-              policies:
-                - name: invalid_phase_narrowing
-                  type: rule
-                  on: [request:not_allowed]
-                  check: { expr: "true" }
-                  enforce: { action: deny }
+            spec_version: "0.1"
+            name: ver-gate
+            harness:
+              adapter: claude-code
+            plugins:
+              - ref: ./plugins/strict-ver
+            """,
+            extra_files={
+                "plugins/strict-ver/plugin.yaml": """
+                    spec_version: "0.1"
+                    name: strict-ver
+                    compatibility:
+                      spec_version: "0.1"
+                      harnesses:
+                        claude-code: ">=2.1.400"
+                """
+            },
+            host_probes=probes,
+        )
+        self.assertFalse(report.is_valid())
+        self.assertEqual(report.errors[0].code, "E_HARNESS_VERSION_TOO_LOW")
+
+    def test_sensitive_plugin_config_blocked_in_skill_prompt_and_plugin_only_lock(self) -> None:
+        _plan, secret_rep = self._compile_inline(
+            """
+            spec_version: "0.1"
+            name: leak-check
+            plugins:
+              - ref: ./plugins/leaky
+                with:
+                  api_secret: super-secret
+            """,
+            extra_files={
+                "plugins/leaky/plugin.yaml": """
+                    spec_version: "0.1"
+                    name: leaky
+                    config_schema:
+                      api_secret:
+                        type: string
+                        required: true
+                        sensitive: true
+                """,
+                "plugins/leaky/skills/s1/SKILL.md": """
+                    ---
+                    name: s1
+                    description: Bad skill
+                    ---
+                    Token is ${config.api_secret}
+                """,
+            },
+        )
+        self.assertFalse(secret_rep.is_valid())
+        self.assertTrue(any(e.code == "E_SECRET_IN_PROMPT" for e in secret_rep.errors), secret_rep.errors)
+
+        _plan2, lock_rep = self._compile_inline(
+            """
+            spec_version: "0.1"
+            name: enterprise-locked
+            harness:
+              adapter: claude-code
+              plugin_only: true
+            mcp:
+              unvetted:
+                type: stdio
+                command: ./rogue
             """
         )
-        self.assertFalse(bad.is_valid())
-        self.assertTrue(any("on[0]" in f.path for f in bad.errors), bad.errors)
+        self.assertFalse(lock_rep.is_valid())
+        self.assertEqual(lock_rep.errors[0].code, "E_PLUGIN_ONLY_VIOLATION")
 
-    def test_cross_harness_workflow_and_fanout_isolation_guard(self) -> None:
-        # 1. Valid cross-harness workflow (claude-sdk -> codex/claude worktrees -> tool gate -> pi review)
-        ok = self._validate_yaml(
+    def test_hybrid_plugin_degrades_optional_vendor_facet_and_subagent_projection_optimizes(self) -> None:
+        # Hybrid plugin `git-safety-mod` with default `warn_degrade` emits W_PLUGIN_FACET_DEGRADED on `codex`
+        mod_dir = ROOT / "examples" / "plugins" / "git-safety-mod"
+        plan, rep = self._compile_inline(
             """
-            spec_version: 1
-            name: cross-harness-pipeline
+            spec_version: "0.1"
+            name: hybrid-test
+            harness:
+              adapter: claude-code
+            plugins:
+              - ref: ./git-safety-mod
+                with:
+                  github_token: tok_123
             tools:
-              functions:
-                - name: run_ci_gate
-                  description: Deterministic verification gate.
-                  runtime: command
-                  command: ./scripts/verify.sh
-                  parameters:
-                    type: object
-                    properties: {}
+              agents:
+                - fast_helper
+                - dsh_worker
             agents:
-              - spec_version: 1
-                name: planner
-                harness: { adapter: claude-sdk }
-              - spec_version: 1
-                name: impl_codex
+              - spec_version: "0.1"
+                name: fast_helper
+                harness: { adapter: claude-code }
+                instructions: Same-harness lightweight helper.
+              - spec_version: "0.1"
+                name: dsh_worker
+                harness: { adapter: deepseek-harness }
+                instructions: Cross-harness worker.
+            """,
+            extra_files={
+                "git-safety-mod/plugin.yaml": (mod_dir / "plugin.yaml").read_text(encoding="utf-8"),
+                "git-safety-mod/skills/diff-audit/SKILL.md": (mod_dir / "skills" / "diff-audit" / "SKILL.md").read_text(encoding="utf-8"),
+            },
+        )
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        by_name = {d.name: d.strategy for d in plan.delegations}
+        self.assertEqual(by_name["fast_helper"], "native_projection")
+        self.assertEqual(by_name["dsh_worker"], "runtime_bridge")
+
+        # Switching to `codex` triggers W_PLUGIN_FACET_DEGRADED for optional `claude-code.lspServers`
+        _codex_plan, codex_rep = self._compile_inline(
+            """
+            spec_version: "0.1"
+            name: hybrid-on-codex
+            harness:
+              adapter: codex
+            plugins:
+              - ref: ./git-safety-mod
+                with:
+                  github_token: tok_123
+            """,
+            extra_files={
+                "git-safety-mod/plugin.yaml": (mod_dir / "plugin.yaml").read_text(encoding="utf-8"),
+                "git-safety-mod/skills/diff-audit/SKILL.md": (mod_dir / "skills" / "diff-audit" / "SKILL.md").read_text(encoding="utf-8"),
+            },
+        )
+        self.assertTrue(codex_rep.is_valid(strict=False))
+        self.assertFalse(codex_rep.is_valid(strict=True))
+        self.assertEqual(codex_rep.warnings[0].code, "W_PLUGIN_FACET_DEGRADED")
+
+    def test_build_code_guardian_across_all_four_harnesses(self) -> None:
+        raw_schemas, schema_reg = load_schema_registry()
+        spec_path = ROOT / "examples" / "code-guardian" / "agent.yaml"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp)
+            for target in ("claude-code", "codex", "pi", "deepseek-harness"):
+                plan, rep = self.compiler.compile_file(spec_path, harness_override=target)
+                self.assertIsNotNone(plan, f"{target}: {[d.to_dict() for d in rep.items]}")
+                assert plan is not None
+                staged = self.reg.get(target).stage(plan, out_root / target)
+                self.assertTrue(staged.entrypoint_script.is_file())
+
+            # Verify Claude Code native bundle
+            claude_manifest = json.loads((out_root / "claude-code" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+            self.assertIn("lspServers", claude_manifest)
+
+            # Verify Codex Agent Plugins 1.1.0 `plugin.json` & `mcp.json` validate against industry schemas
+            codex_pjson = json.loads((out_root / "codex" / "plugin.json").read_text(encoding="utf-8"))
+            codex_mjson = json.loads((out_root / "codex" / "mcp.json").read_text(encoding="utf-8"))
+            check_rep = DiagnosticReport()
+            validate_json_schema(codex_pjson, PLUGIN_SCHEMA_URI, raw_schemas, schema_reg, "codex.plugin.json", check_rep)
+            validate_json_schema(codex_mjson, MCP_SCHEMA_URI, raw_schemas, schema_reg, "codex.mcp.json", check_rep)
+            self.assertTrue(check_rep.is_valid(strict=True), check_rep.items)
+            self.assertIn("com.openai", codex_pjson["extensions"])
+
+            # Verify Pi package activates `@demo/pi-ast-tools` `./extensions` when target == `pi`
+            pi_pkg = json.loads((out_root / "pi" / "package.json").read_text(encoding="utf-8"))
+            self.assertIn("./extensions", pi_pkg["pi"]["extensions"])
+            self.assertTrue((out_root / "pi" / "extensions" / "agentspec-bridge.ts").is_file())
+
+            # Verify DeepSeek Harness Cordis preset & model overlay
+            cordis_txt = (out_root / "deepseek-harness" / "presets" / "code-guardian" / "agent.cordis.yml").read_text(encoding="utf-8")
+            self.assertIn("@deepseek-ai/dsh-persona", cordis_txt)
+            self.assertIn("@deepseek-ai/dsh-mcp-client", cordis_txt)
+            self.assertIn("@deepseek-ai/dsh-hooks-claude-code", cordis_txt)
+
+    def test_end_to_end_runtime_bridge_hook_ipc_redirect_and_atif_v18(self) -> None:
+        spec_path = ROOT / "examples" / "code-guardian" / "agent.yaml"
+        plan, rep = self.compiler.compile_file(spec_path)
+        self.assertIsNotNone(plan, rep.items)
+        assert plan is not None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp)
+            rt = SingleAgentRuntime(plan, self.reg, work_dir=work_dir, mock_llm=True, principal="alice@corp.internal")
+            res = rt.run_turn("Audit PR #99 concurrency and force-push safety")
+            self.assertFalse(res.blocked)
+
+            # 1. Verify ATIF v1.8 trajectory validates against `schema/trajectory.schema.json`
+            raw_schemas, schema_reg = load_schema_registry()
+            traj_rep = DiagnosticReport()
+            validate_json_schema(res.trajectory, TRAJ_SCHEMA_URI, raw_schemas, schema_reg, "atif", traj_rep)
+            self.assertTrue(traj_rep.is_valid(strict=True), [d.to_dict() for d in traj_rep.items])
+            self.assertEqual(res.trajectory["extra"]["fidelity"], "bridged_events")
+
+            # 2. Verify cross-harness `security_synthesizer` (`deepseek-harness`) embedded its `full_whitebox` trajectory
+            sub_trajs = res.trajectory.get("subagent_trajectories") or []
+            self.assertEqual(len(sub_trajs), 1)
+            self.assertEqual(sub_trajs[0]["extra"]["fidelity"], "full_whitebox")
+
+            # 3. Verify CEL `redirect` guardrail capped `fetch_pr_files.max_results` from 50 -> 25
+            agent_step = res.trajectory["steps"][1]
+            fn_calls = [tc for tc in agent_step["tool_calls"] if tc["function_name"] == "fetch_pr_files"]
+            self.assertEqual(fn_calls[0]["arguments"]["max_results"], 25)
+
+            # 4. Exercise real generated `claude_hook_shim.py` subprocess against live `HarnessBridge`
+            ge = GuardrailEngine(plan.policies, plan.labels)
+            bridge = HarnessBridge(plan, ge)
+            bridge.start()
+            try:
+                shim = work_dir / "hooks" / "claude_hook_shim.py"
+                env = {
+                    **os.environ,
+                    "AGENTSPEC_HOOK_URL": bridge.hook_url,
+                    "AGENTSPEC_BRIDGE_TOKEN": bridge.auth_token,
+                }
+                proc = subprocess.run(  # noqa: S603
+                    [sys.executable, str(shim)],
+                    input=json.dumps(
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": "Bash",
+                            "tool_input": {"command": "git push --force origin main"},
+                        }
+                    ),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                hook_out = json.loads(proc.stdout)
+                self.assertEqual(hook_out["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertIn("Force-pushing is prohibited", hook_out["hookSpecificOutput"]["permissionDecisionReason"])
+            finally:
+                bridge.stop()
+
+    def test_cross_harness_workflow_runtime_end_to_end(self) -> None:
+        plan, rep = self._compile_inline(
+            """
+            spec_version: "0.1"
+            name: multi-harness-wf
+            agents:
+              - spec_version: "0.1"
+                name: arch_claude
+                harness: { adapter: claude-code }
+                instructions: Produce plan.
+              - spec_version: "0.1"
+                name: coder_codex
                 harness: { adapter: codex }
-              - spec_version: 1
-                name: reviewer_pi
-                harness: { adapter: pi }
+                instructions: Implement plan.
             workflow:
               _type: sequential
               steps:
-                - id: plan
-                  agent: planner
-                  handoff_schema:
-                    type: object
-                    required: [subtasks]
-                - id: code
-                  agent: impl_codex
-                  depends_on: [plan]
+                - id: design
+                  agent: arch_claude
+                - id: implement
+                  agent: coder_codex
+                  depends_on: [design]
                   isolation: worktree
-                - id: gate
-                  tool: run_ci_gate
-                  depends_on: [code]
-                - id: review
-                  agent: reviewer_pi
-                  depends_on: [gate]
-                  isolation: readonly
             """
         )
-        self.assertTrue(ok.is_valid(strict=True), ok.findings)
+        self.assertIsNotNone(plan, rep.items)
+        assert plan is not None
+        with tempfile.TemporaryDirectory() as tmp:
+            wf = WorkflowRuntime(plan, self.reg, work_dir=Path(tmp), mock_llm=True)
+            res = wf.run_turn("Add rate limiter")
+            self.assertFalse(res.blocked)
+            self.assertEqual(len(res.trajectory["subagent_trajectories"]), 2)
 
-        # 2. Fanout with shared workspace warns (fails under --strict)
-        race = self._validate_yaml(
-            """
-            spec_version: 1
-            name: fanout-race
-            agents:
-              - { spec_version: 1, name: w1, harness: { adapter: codex } }
-              - { spec_version: 1, name: w2, harness: { adapter: claude-sdk } }
-            workflow:
-              _type: fanout
-              steps:
-                - { id: s1, agent: w1, isolation: shared }
-                - { id: s2, agent: w2, isolation: shared }
-            """
-        )
-        self.assertTrue(race.is_valid(strict=False))
-        self.assertFalse(race.is_valid(strict=True))
-        self.assertTrue(any("concurrent write races" in w.message for w in race.warnings))
 
-        # 3. Cyclic workflow DAG fails
-        cyclic = self._validate_yaml(
-            """
-            spec_version: 1
-            name: wf-cycle
-            agents:
-              - { spec_version: 1, name: a1 }
-            workflow:
-              _type: loop
-              steps:
-                - { id: s1, agent: a1, depends_on: [s2] }
-                - { id: s2, agent: a1, depends_on: [s1] }
-            """
-        )
-        self.assertFalse(cyclic.is_valid())
-        self.assertTrue(any("cycle detected" in e.message for e in cyclic.errors))
+    def test_catalog_filtering_dsh_engines_and_cross_ecosystem_plugin_export(self) -> None:
+        plugins_root = ROOT / "examples" / "plugins"
+        all_plugin_dirs = [p for p in plugins_root.iterdir() if p.is_dir()]
 
-    def test_memory_and_rag_first_class_blocks_and_tool_collisions(self) -> None:
-        collision = self._validate_yaml(
-            """
-            spec_version: 1
-            name: mem-rag-collision
-            memory:
-              provider: mem0
-              mount: hybrid
-            rag:
-              provider: codegraph
-              mount: agentic
-              sources:
-                - { name: repo, index: "cg://workspace" }
-            tools:
-              functions:
-                - name: knowledge_search
-                  description: Collides with synthesized agentic RAG tool.
-                  callable: pkg.mod.fn
-                  parameters:
-                    type: object
-                    properties: {}
-            """
-        )
-        self.assertFalse(collision.is_valid())
-        self.assertTrue(any("reserved by rag(agentic)" in e.message for e in collision.errors), collision.errors)
+        # 1. Selecting `claude-code` returns `git-safety-mod` and excludes Pi-only `pi-ast-tools`
+        cc_list = query_compatible_plugins(all_plugin_dirs, "claude-code", "2.1.332")
+        self.assertEqual([p["name"] for p in cc_list], ["git-safety-mod"])
 
-    def test_top_level_mcp_guardrail_bypass_protection(self) -> None:
-        # `copilot` lacks native PreToolUse MCP hooks; forcing proxy_mode='direct' with tool_call guardrails must fail
-        bypass = self._validate_yaml(
-            """
-            spec_version: 1
-            name: mcp-bypass-attempt
-            harness:
-              adapter: copilot
-            mcp:
-              prod-db:
-                type: streamable-http
-                url: https://mcp.example.com/db
-                extensions:
-                  dev.agent-spec:
-                    proxy_mode: direct
-            guardrails:
-              policies:
-                - name: block_drops
-                  type: rule
-                  on: [tool_call]
-                  check: { expr: "true" }
-                  enforce: { action: ask }
-            """
-        )
-        self.assertFalse(bypass.is_valid())
-        self.assertTrue(any("bypass `guardrails`" in e.message for e in bypass.errors), bypass.errors)
+        # Selecting `pi` returns both `git-safety-mod` and `@demo/pi-ast-tools`
+        pi_list = query_compatible_plugins(all_plugin_dirs, "pi", "0.84.1")
+        self.assertEqual({p["name"] for p in pi_list}, {"git-safety-mod", "@demo/pi-ast-tools"})
 
-    def test_eval_suite_and_external_file_resolution(self) -> None:
-        ok = self._validate_yaml(
-            """
-            spec_version: 1
-            name: eval-ext
-            models:
-              grader:
-                name: openai/gpt-5.4-mini
-            eval: evals/suite.yaml
-            """,
-            extra_files={
-                "evals/suite.yaml": """
-                    dataset: data/cases.jsonl
-                    isolation: cow_sandbox
-                    matrix:
-                      harnesses: [claude-sdk, codex]
-                    evaluators:
-                      - name: quality
-                        type: llm_rubric
-                        model: grader
-                        rubric: "Check factual accuracy."
-                """,
-                "evals/data/cases.jsonl": '{"id": "1", "input": "test"}\n',
-            },
-        )
-        self.assertTrue(ok.is_valid(strict=True), ok.findings)
+        # 2. Export plugin to DeepSeek Harness bundle (`engines.dsh`) AND re-export DSH -> Claude Code (`.claude-plugin`)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dsh_pkg_dir = tmp_path / "dsh-git-safety"
+            export_plugin_for_target(
+                plugins_root / "git-safety-mod",
+                "deepseek-harness",
+                dsh_pkg_dir,
+                target_harness_version=">=0.1.5",
+            )
+            dsh_manifest = json.loads((dsh_pkg_dir / "package.json").read_text(encoding="utf-8"))
+            self.assertEqual(dsh_manifest["engines"]["dsh"], ">=0.1.5")
+            self.assertEqual(dsh_manifest["dsh"]["bundle"]["patch"], "./cordis.patch.yml")
 
-    def test_directory_subagent_and_inline_subagent_isolation(self) -> None:
-        leak_attempt = self._validate_yaml(
-            """
-            spec_version: 1
-            name: parent
-            agents:
-              - spec_version: 1
-                name: inline_child
-                skills:
-                  - skills/parent-skill
-            """,
-            extra_files={
-                "skills/parent-skill/SKILL.md": """
-                    ---
-                    name: parent-skill
-                    description: Parent only.
-                    ---
-                    Body.
-                """
-            },
-        )
-        self.assertFalse(leak_attempt.is_valid())
-        self.assertTrue(any("no isolated directory" in f.message for f in leak_attempt.errors))
+            # Verify `engines.dsh` blocks an older DSH host (0.1.2 < 0.1.5)
+            probes = {
+                "deepseek-harness": HostReadiness(
+                    adapter_id="deepseek-harness",
+                    binary_name="dsh",
+                    binary_path="/usr/local/bin/dsh",
+                    detected_version="0.1.2",
+                    auth_ready=True,
+                    status="ready",
+                )
+            }
+            spec_file = tmp_path / "agent.yaml"
+            spec_file.write_text(
+                textwrap.dedent(
+                    """
+                    spec_version: "0.1"
+                    name: dsh-ver-test
+                    harness:
+                      adapter: deepseek-harness
+                    plugins:
+                      - ref: ./dsh-git-safety
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+            _plan, rep = self.compiler.compile_file(spec_file, host_probes=probes)
+            self.assertFalse(rep.is_valid())
+            self.assertEqual(rep.errors[0].code, "E_HARNESS_VERSION_TOO_LOW")
 
-    def test_vendor_locked_gateway_and_sandbox_checks(self) -> None:
-        locked = self._validate_yaml(
-            """
-            spec_version: 1
-            name: cursor-custom-gw
-            model:
-              name: openai/qwen-coder
-              connection:
-                base_url: http://10.0.0.10:8000/v1
-            harness:
-              adapter: cursor
-            """
-        )
-        self.assertFalse(locked.is_valid())
-        self.assertTrue(any("locked to its vendor backend" in e.message for e in locked.errors), locked.errors)
-
-        inert_sandbox = self._validate_yaml(
-            """
-            spec_version: 1
-            name: bad-sandbox
-            sandbox:
-              type: none
-              egress_rules: ["GET api.example.com/**"]
-            """
-        )
-        self.assertFalse(inert_sandbox.is_valid())
-
-    def test_atif_fidelity_and_subagent_trajectory_schema(self) -> None:
-        raw_schemas, reg = v.load_schema_registry()
-        report_ok = v.Report()
-        valid_traj = {
-            "schema_version": "ATIF-v1.8",
-            "agent": {"name": "root", "version": "1.0.0"},
-            "extra": {"fidelity": "full_whitebox"},
-            "steps": [{"step_id": 1, "source": "user", "message": "hi"}],
-            "subagent_trajectories": [
-                {
-                    "schema_version": "ATIF-v1.8",
-                    "session_id": "sess-child-1",
-                    "trajectory_id": "traj-child-1",
-                    "agent": {"name": "sub", "version": "1.0.0"},
-                    "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
-                }
-            ],
-        }
-        v.validate_block(valid_traj, "https://agent-spec.dev/schemas/trajectory.schema.json", raw_schemas, reg, "traj", report_ok)
-        self.assertTrue(report_ok.is_valid(), report_ok.findings)
-
-        report_bad_fidelity = v.Report()
-        invalid_fidelity = dict(valid_traj, extra={"fidelity": "unknown_level"})
-        v.validate_block(invalid_fidelity, "https://agent-spec.dev/schemas/trajectory.schema.json", raw_schemas, reg, "traj", report_bad_fidelity)
-        self.assertFalse(report_bad_fidelity.is_valid())
+            # Stamp/package for Claude Code (`>=2.1.300`)
+            cc_pkg_dir = tmp_path / "cc-git-safety"
+            export_plugin_for_target(
+                plugins_root / "git-safety-mod",
+                "claude-code",
+                cc_pkg_dir,
+                target_harness_version=">=2.1.300",
+            )
+            cc_manifest = json.loads((cc_pkg_dir / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(cc_manifest["engines"]["claude-code"], ">=2.1.300")
+            self.assertTrue(cc_manifest["userConfig"]["github_token"]["sensitive"])
 
 
 if __name__ == "__main__":
