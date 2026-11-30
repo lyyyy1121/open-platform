@@ -1,170 +1,207 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agent-spec.dev/schemas/plugin.schema.json",
+  "title": "Agent Plugin Manifest & Authoring Spec (v0.1 / Agent Plugins 1.1.0)",
+  "description": "Root schema validates portable on-disk `plugin.json` manifests conforming strictly to Agent Plugins Specification 1.1.0 (closed top-level field set), while typing `extensions['dev.agent-spec']` for multi-harness compatibility, `config_schema` secret classification, dependencies, and extended capability facets. `#/$defs/PluginYaml` validates ergonomic `plugin.yaml` authoring manifests that compile down to `plugin.json`.",
   "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "name"],
   "properties": {
+    "$schema": {
+      "const": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json"
+    },
     "name": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^[a-z0-9][a-z0-9._/-]*$"
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]",
+      "not": { "pattern": "[^a-z0-9.-]|[.-]$|--|[.][.]" },
+      "description": "Portable plugin identifier (lowercase alphanumeric, hyphens, periods)."
     },
-    "version": {
-      "type": "string",
-      "minLength": 1
-    },
-    "description": {
-      "type": "string"
-    },
-    "license": {
-      "type": "string",
-      "minLength": 1
-    },
-    "exports": {
+    "displayName": { "type": "string" },
+    "version": { "type": "string" },
+    "description": { "type": "string" },
+    "author": { "$ref": "#/$defs/Author" },
+    "homepage": { "type": "string" },
+    "repository": { "type": "string" },
+    "license": { "type": "string" },
+    "keywords": { "type": "array", "items": { "type": "string" } },
+    "extensions": {
       "type": "object",
       "properties": {
+        "dev.agent-spec": { "$ref": "#/$defs/AgentSpecExtension" }
+      },
+      "additionalProperties": { "type": "object" }
+    }
+  },
+
+  "$defs": {
+    "Author": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "url": { "type": "string" }
+      }
+    },
+
+    "ConfigOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["string", "integer", "number", "boolean", "directory", "file"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "required": { "type": "boolean", "default": false },
+        "default": {},
+        "sensitive": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, value is treated as a secret: forbidden in prompts/skills/markdown and only injectable into MCP/hook process env or CredentialProxy."
+        }
+      }
+    },
+
+    "Compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spec_version": { "const": "0.1" },
+        "harnesses": {
+          "type": "object",
+          "description": "Map of canonical harness id -> SemVer range (e.g. {'claude-code': '>=2.1.0', 'pi': '>=0.80.4'}). When non-empty on a native plugin, restricts supported harnesses.",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_:-]*$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "required_capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "mcp_stdio",
+              "mcp_http",
+              "mcp_sse",
+              "ask_elicitation",
+              "llm_phase_hooks",
+              "native_sandbox"
+            ]
+          }
+        }
+      }
+    },
+
+    "VendorOverlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "false = optional enhancing facet (LSP, theme, UI metadata) degraded with warning on other harnesses; true = mandatory native code/feature (e.g. Pi TS extension) that errors on mismatch."
+        },
+        "lspServers": { "type": "object" },
+        "apps": { "type": "object" },
+        "extensions": { "type": "array", "items": { "type": "string" } },
+        "themes": { "type": "array", "items": { "type": "string" } },
+        "outputStyles": { "type": "array", "items": { "type": "string" } },
+        "cordis": { "type": "array", "items": { "type": "object" } },
+        "settings": { "type": "object" }
+      }
+    },
+
+    "AgentSpecExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spec_version": { "const": "0.1" },
+        "dependencies": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "config_schema": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "$ref": "#/$defs/ConfigOption" }
+        },
+        "compatibility": { "$ref": "#/$defs/Compatibility" },
+        "contributes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "skills": { "type": "array" },
+            "mcp": { "type": "object" },
+            "tools": { "type": "object" },
+            "hooks": { "type": ["string", "object"] },
+            "memory": { "type": "object" },
+            "rag": { "type": "object" },
+            "guardrails": { "type": "object" },
+            "agents": { "type": "array" }
+          }
+        },
+        "x-harness": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "additionalProperties": { "$ref": "#/$defs/VendorOverlay" }
+        }
+      }
+    },
+
+    "PluginYaml": {
+      "title": "Authoring Plugin Manifest (plugin.yaml)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spec_version", "name"],
+      "properties": {
+        "spec_version": { "const": "0.1" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]",
+          "not": { "pattern": "[^a-z0-9.-]|[.-]$|--|[.][.]" }
+        },
+        "version": { "type": "string" },
+        "description": { "type": "string" },
+        "license": { "type": "string" },
+        "author": { "$ref": "#/$defs/Author" },
+        "dependencies": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "config_schema": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "$ref": "#/$defs/ConfigOption" }
+        },
+        "compatibility": { "$ref": "#/$defs/Compatibility" },
         "skills": {
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true,
-          "minItems": 1
-        },
-        "tools": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true,
-          "minItems": 1
-        },
-        "mcp": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true,
-          "minItems": 1
-        },
-        "agents": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true,
-          "minItems": 1
-        },
-        "guardrails": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true,
-          "minItems": 1
-        },
-        "hooks": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true,
-          "minItems": 1
-        },
-        "instructions": {
-          "const": true
-        },
-        "memory": {
-          "oneOf": [
-            {
-              "const": true
-            },
-            {
-              "type": "array",
-              "items": {
-                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          ]
-        },
-        "rag": {
-          "oneOf": [
-            {
-              "const": true
-            },
-            {
-              "type": "array",
-              "items": {
-                "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Identifier"
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          ]
-        },
-        "harness": {
-          "const": true
-        },
-        "context": {
-          "const": true
-        },
-        "sandbox": {
-          "const": true
-        }
-      },
-      "additionalProperties": false,
-      "minProperties": 1
-    },
-    "inputs": {
-      "type": "object"
-    },
-    "files": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "minLength": 1
-      },
-      "uniqueItems": true
-    },
-    "dependencies": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "version": {
-            "type": "string",
-            "minLength": 1
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              { "$ref": "https://agent-spec.dev/schemas/skill.schema.json" }
+            ]
           }
         },
-        "additionalProperties": false,
-        "required": [
-          "ref",
-          "version"
-        ]
-      }
-    },
-    "bindings": {
-      "type": "array",
-      "items": {
-        "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/InputBinding"
+        "mcp": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-zA-Z0-9_-]+$" },
+          "additionalProperties": { "$ref": "https://agent-spec.dev/schemas/mcp.schema.json#/$defs/server" }
+        },
+        "tools": { "type": "object" },
+        "hooks": { "type": ["string", "object"] },
+        "memory": { "type": "object" },
+        "rag": { "type": "object" },
+        "guardrails": { "type": "object" },
+        "agents": { "type": "array" },
+        "x-harness": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "additionalProperties": { "$ref": "#/$defs/VendorOverlay" }
+        }
       }
     }
-  },
-  "additionalProperties": false,
-  "required": [
-    "name",
-    "version",
-    "exports"
-  ]
+  }
 }

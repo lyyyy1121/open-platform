@@ -1,0 +1,98 @@
+spec_version: "0.1"
+name: code-guardian
+version: 0.1.0
+description: Cross-harness code review & architecture guardian validated across Claude Code, Codex, Pi, and DeepSeek Harness.
+license: Apache-2.0
+
+harness:
+  adapter: claude-code
+  hermetic: true
+  timeout: 1800
+  max_iterations: 80
+  retry:
+    max_retries: 5
+    backoff_base_s: 1.5
+    backoff_max_s: 30.0
+
+instructions: AGENTS.md
+
+plugins:
+  - ref: ../plugins/git-safety-mod
+    on_partial_match: silence
+    with:
+      github_token: "${GITHUB_TOKEN}"
+      default_branch: main
+  - ref: ../plugins/pi-ast-tools
+    on_mismatch: skip
+
+tools:
+  functions:
+    - name: fetch_pr_files
+      description: Fetch changed file summaries for a pull request.
+      runtime: server
+      callable: demo.tools.fetch_pr_files
+      parameters:
+        type: object
+        properties:
+          query: { type: string }
+          max_results: { type: integer }
+        required: [query]
+  agents:
+    - name: security_synthesizer
+      mode: sync
+      isolation: readonly
+
+agents:
+  - spec_version: "0.1"
+    name: security_synthesizer
+    description: Independent cross-model reviewer producing final risk verdicts.
+    harness:
+      adapter: deepseek-harness
+      hermetic: true
+    instructions: |
+      Given diff findings and knowledge snippets, output a concise security verdict.
+
+memory:
+  provider: builtin
+  mount: hybrid
+  scopes: [per_session, per_user]
+  write_policy: auto_extract
+  top_k: 5
+
+rag:
+  provider: codegraph
+  mount: agentic
+  sources:
+    - name: engineering-handbook
+      index: cg://handbook/architecture-rules
+      description: Repository architecture & security invariants.
+  acl_passthrough: true
+  top_k: 5
+
+guardrails:
+  mcp_enforcement: auto
+  policies:
+    - name: cap_pr_files_batch
+      type: rule
+      on: ["tool_call:fetch_pr_files"]
+      check:
+        lang: cel
+        expr: "has(args.max_results) && args.max_results > 25"
+      enforce:
+        action: redirect
+        params:
+          max_results: 25
+        reason: Bound single PR file batch fetch to 25 files.
+
+sandbox:
+  type: darwin_seatbelt
+  write_paths: ["."]
+  egress_rules:
+    - "GET api.github.com/**"
+
+trajectory:
+  format: ATIF
+  schema_version: ATIF-v1.8
+  record: [steps, tool_calls, observations, metrics, reasoning_content, subagent_trajectories]
+  redact: ["ghp_[A-Za-z0-9]+", "sk-[A-Za-z0-9]+"]
+  sink: jsonl

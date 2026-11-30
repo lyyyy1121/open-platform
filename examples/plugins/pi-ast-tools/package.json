@@ -1,0 +1,9 @@
+{
+  "name": "@demo/pi-ast-tools",
+  "version": "0.3.0",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./extensions"],
+    "skills": ["./skills"]
+  }
+}

@@ -2,32 +2,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agent-spec.dev/schemas/function-tool.schema.json",
   "title": "Function Tool Block (OpenAI function-calling JSON Schema)",
-  "description": "Tool contract and execution binding. Command input is UTF-8 JSON on stdin; HTTP input is JSON body. Results use the ToolResult envelope defined in SPEC.md.",
+  "description": "A callable tool declared in OpenAI function-calling shape (`name`, `description`, `parameters`) plus portable execution binding (`runtime`: server | client | command | http). Vendor-specific execution backends (e.g. catalog functions) attach under `x-vendor` rather than polluting the core runtime enum.",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "name",
-    "description",
-    "parameters"
-  ],
+  "required": ["name", "description", "parameters"],
   "properties": {
     "name": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9_-]+$",
       "maxLength": 64
     },
-    "description": {
-      "type": "string",
-      "minLength": 1
-    },
+    "description": { "type": "string", "minLength": 1 },
     "runtime": {
-      "enum": [
-        "callable",
-        "client",
-        "command",
-        "http"
-      ],
-      "default": "callable"
+      "enum": ["server", "client", "command", "http"],
+      "default": "server",
+      "description": "Execution target: 'server' (Python/TS callable), 'client' (caller-handled tool call), 'command' (local executable), or 'http' (webhook endpoint)."
     },
     "callable": {
       "type": "string",
@@ -41,9 +30,7 @@
     },
     "args": {
       "type": "array",
-      "items": {
-        "type": "string"
-      },
+      "items": { "type": "string" },
       "description": "Static CLI arguments prepended for runtime='command'."
     },
     "url": {
@@ -54,210 +41,54 @@
     "parameters": {
       "type": "object",
       "description": "JSON Schema describing the tool's input arguments.",
-      "required": [
-        "type",
-        "properties"
-      ],
+      "required": ["type", "properties"],
       "properties": {
-        "type": {
-          "const": "object"
-        },
-        "properties": {
-          "type": "object"
-        },
-        "required": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": {
-          "type": [
-            "boolean",
-            "object"
-          ]
-        }
+        "type": { "const": "object" },
+        "properties": { "type": "object" },
+        "required": { "type": "array", "items": { "type": "string" } },
+        "additionalProperties": { "type": ["boolean", "object"] }
       }
     },
-    "timeout": {
-      "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Duration"
-    },
-    "retry": {
-      "$ref": "https://agent-spec.dev/schemas/common.schema.json#/$defs/Retry"
-    },
+    "timeout": { "type": ["integer", "null"], "minimum": 1 },
+    "retry": { "$ref": "https://agent-spec.dev/schemas/agent-spec.schema.json#/$defs/RetryPolicy" },
     "x-vendor": {
       "type": "object",
       "description": "Vendor-specific execution metadata (e.g. Unity Catalog path, serverless ARN).",
       "additionalProperties": true
-    },
-    "result_schema": {
-      "type": "object"
-    },
-    "input_binding": {
-      "type": "object",
-      "properties": {
-        "mode": {
-          "enum": [
-            "json_stdin",
-            "json_body"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "mode"
-      ]
-    },
-    "output_binding": {
-      "type": "object",
-      "properties": {
-        "mode": {
-          "enum": [
-            "json",
-            "text"
-          ],
-          "default": "json"
-        }
-      },
-      "additionalProperties": false
-    },
-    "method": {
-      "enum": [
-        "POST",
-        "PUT",
-        "PATCH"
-      ]
-    },
-    "credential_ref": {
-      "type": "string",
-      "minLength": 1
-    },
-    "idempotent": {
-      "type": "boolean",
-      "default": false
     }
   },
   "allOf": [
     {
       "if": {
         "anyOf": [
-          {
-            "not": {
-              "required": [
-                "runtime"
-              ]
-            }
-          },
-          {
-            "properties": {
-              "runtime": {
-                "const": "callable"
-              }
-            },
-            "required": [
-              "runtime"
-            ]
-          }
+          { "not": { "required": ["runtime"] } },
+          { "properties": { "runtime": { "const": "server" } }, "required": ["runtime"] }
         ]
       },
+      "then": { "required": ["callable"] }
+    },
+    {
+      "if": {
+        "properties": { "runtime": { "const": "client" } },
+        "required": ["runtime"]
+      },
       "then": {
-        "required": [
-          "callable"
-        ]
+        "not": { "anyOf": [{ "required": ["callable"] }, { "required": ["command"] }, { "required": ["url"] }] }
       }
     },
     {
       "if": {
-        "properties": {
-          "runtime": {
-            "const": "command"
-          }
-        },
-        "required": [
-          "runtime"
-        ]
+        "properties": { "runtime": { "const": "command" } },
+        "required": ["runtime"]
       },
-      "then": {
-        "required": [
-          "command",
-          "input_binding"
-        ],
-        "properties": {
-          "input_binding": {
-            "properties": {
-              "mode": {
-                "const": "json_stdin"
-              }
-            }
-          }
-        }
-      }
+      "then": { "required": ["command"] }
     },
     {
       "if": {
-        "properties": {
-          "runtime": {
-            "const": "http"
-          }
-        },
-        "required": [
-          "runtime"
-        ]
+        "properties": { "runtime": { "const": "http" } },
+        "required": ["runtime"]
       },
-      "then": {
-        "required": [
-          "url",
-          "method",
-          "input_binding"
-        ],
-        "properties": {
-          "input_binding": {
-            "properties": {
-              "mode": {
-                "const": "json_body"
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "runtime": {
-            "const": "client"
-          }
-        },
-        "required": [
-          "runtime"
-        ]
-      },
-      "then": {
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "callable"
-              ]
-            },
-            {
-              "required": [
-                "command"
-              ]
-            },
-            {
-              "required": [
-                "url"
-              ]
-            },
-            {
-              "required": [
-                "input_binding"
-              ]
-            }
-          ]
-        }
-      }
+      "then": { "required": ["url"] }
     }
   ]
 }

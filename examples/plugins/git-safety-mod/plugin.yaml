@@ -1,0 +1,66 @@
+spec_version: "0.1"
+name: git-safety-mod
+version: 1.2.0
+description: Portable Git PR safety mod bundling diff-audit skill, Git metadata MCP, audit hook, CEL force-push guardrail, and optional Claude LSP enhancement.
+license: Apache-2.0
+
+config_schema:
+  github_token:
+    type: string
+    required: true
+    sensitive: true
+    description: GitHub token injected only into MCP process env (forbidden in prompts/skills).
+  default_branch:
+    type: string
+    default: main
+    description: Protected base branch name.
+
+compatibility:
+  spec_version: "0.1"
+  harnesses:
+    claude-code: ">=2.0.0"
+    codex: ">=0.10.0"
+    pi: ">=0.50.0"
+    deepseek-harness: ">=0.1.0"
+    omnigent: ">=0.1.0"
+  required_capabilities:
+    - mcp_stdio
+
+mcp:
+  git-metadata:
+    type: stdio
+    command: ./bin/git-mcp
+    args: ["--base-branch", "${config.default_branch}"]
+    env:
+      GITHUB_TOKEN: "${config.github_token}"
+    cwd: "${PLUGIN_ROOT}"
+
+hooks:
+  events:
+    PostToolUse:
+      - matcher: "Bash|shell|bash"
+        hooks:
+          - type: command
+            command: "echo '[git-safety-mod] audited shell execution' >/dev/null"
+
+guardrails:
+  policies:
+    - name: block_force_push
+      type: rule
+      on: ["tool_call:shell"]
+      check:
+        lang: cel
+        expr: "has(args.command) && args.command.contains('push --force')"
+      enforce:
+        action: deny
+        reason: "Force-pushing is prohibited by git-safety-mod."
+
+x-harness:
+  claude-code:
+    required: false
+    lspServers:
+      pyright:
+        command: pyright-langserver
+        args: ["--stdio"]
+        extensionToLanguage:
+          ".py": "python"

@@ -1,243 +1,160 @@
-# Offline specification example. "reference" descriptors are contracts, not adapters.
-spec_version: 2
+spec_version: "0.1"
 name: research-agent
-version: 2.0.0
-description: Demonstrates explicit Agent runtime contracts without external services.
+description: Researches a topic across the web, internal corpus, and arxiv, then synthesizes cited findings.
+version: 0.1.0
+license: Apache-2.0
+
+model:
+  name: anthropic/claude-sonnet-4-20250514
+  reasoning_effort: high
+  max_completion_tokens: 4096
+  modalities:
+    input: [text, file]
+    output: [text]
+  auth:
+    type: api_key
+    api_key: ${ANTHROPIC_API_KEY}
 
 models:
-  main:
-    name: reference/vision
-  backup:
-    name: reference/text
-model:
-  model_params:
-    temperature: 0.2
-    max_output_tokens: 1024
-  routing:
-    primary: main
-    fallback:
-      - model: backup
-        when: [upstream_error, timeout]
-    retry:
-      max_attempts: 2
-      timeout: 30s
-      backoff: 1s
-      max_backoff: 10s
-    total_timeout: 2m
-    capability_filter:
-      require: [text]
+  judge:
+    name: openai/gpt-5.4-mini
 
 harness:
-  adapter: reference
+  adapter: claude-code
   hermetic: true
+  timeout: 3600
   max_iterations: 100
-runtime:
-  hooks:
-    - id: completion-observer
-      ref: builtin:observe
-      subscribes: [turn.end, session.end]
-      mode: observe
-      timeout: 2s
-      on_error: continue
-  limits:
-    timeout: 10m
-    max_model_calls: 20
-    max_tool_calls: 50
-    max_parallel_tools: 4
+  retry:
+    max_retries: 7
+    backoff_base_s: 2.0
+    backoff_max_s: 60.0
+  compaction:
+    trigger_threshold: 0.8
+    recent_window: 5
 
-instructions:
-  file: AGENTS.md
-skills: [skills/deep-search]
+instructions: AGENTS.md
+
+skills:
+  - skills/deep-search
+
+mcp:
+  citation-service:
+    type: stdio
+    command: ./bin/citation-mcp
+    args: ["--data", "${PLUGIN_DATA}/citations"]
+    env:
+      API_KEY: ${CITATION_API_KEY}
+    cwd: ${PLUGIN_ROOT}
+    extensions:
+      dev.agent-spec:
+        allowed_tools: [lookup_doi, format_bibtex]
+
 tools:
+  builtins:
+    - web_search
+    - web_fetch
   functions:
     - name: arxiv_search
-      description: Return a deterministic reference result for schema demonstration.
-      runtime: callable
-      callable: ./tools/search.py:search
+      description: Search arxiv for academic papers matching a query.
+      runtime: server
+      callable: mytools.arxiv.search
       parameters:
         type: object
         properties:
-          query: {type: string}
-          max_results: {type: integer, minimum: 1, maximum: 25}
+          query: { type: string }
+          max_results: { type: integer }
         required: [query]
-        additionalProperties: false
-      result_schema:
-        type: object
-        properties:
-          query: {type: string}
-          items: {type: array}
-        required: [query, items]
-      timeout: 5s
-  agents: [synthesizer]
+  agents:
+    - name: synthesizer
+      mode: sync
+      isolation: readonly
+
 agents:
-  - spec_version: 2
+  - spec_version: "0.1"
     name: synthesizer
-    harness: {adapter: reference}
-    instructions: Synthesize the supplied sources into a concise cited answer.
-mcp:
-  citation-service:
-    type: streamable-http
-    url: https://mcp.example.com/citations
-    extensions:
-      dev.agent-spec:
-        allowed_tools: [lookup_doi]
-        proxy_mode: gateway
-        timeout: 5s
+    description: Synthesizes cited sources into a structured brief on a distinct vendor model.
+    model:
+      name: openai/gpt-5.4
+    harness:
+      adapter: agents-sdk
+      hermetic: true
+    instructions: |
+      You are a synthesis agent. Given cited sources, produce an accurate structured brief.
 
 memory:
-  provider: builtin
-  store: user-memory
-  recall: {mode: hybrid, top_k: 5}
-  write: {mode: readonly}
-  operations: [recall]
+  provider: mem0
+  mount: hybrid
   scopes: [per_session, per_user]
+  write_policy: auto_extract
+  top_k: 5
+
 rag:
-  provider: builtin
+  provider: hybrid
   mount: agentic
   sources:
-    - name: papers
-      ref: kb://research/papers-v2
-  top_k: 8
+    - name: internal-papers
+      index: kb://research/papers-v2
+      description: Curated internal technical reports and whitepapers.
+  reranker: bge-reranker-v2-m3
   acl_passthrough: true
-context:
-  sources:
-    - {ref: memory, priority: 100}
-    - {ref: rag.papers, priority: 80}
-  max_sensitivity: internal
-  assembly:
-    budget: 80%
-    reserve_for_conversation: 25%
-    quotas: {memory: 40%, rag.papers: 60%}
-    history: {max_turns: 20, summarize_beyond: drop}
-    dedupe: {strategy: exact, scope: within_source}
-    on_overflow: compress
-  compression:
-    provider: builtin:truncate
-    strategy: truncate
-    protected_spans: [tool_call_and_result, error, citation, system]
-    timeout: 1s
-    on_failure: fail
+  top_k: 8
 
 guardrails:
-  resolution: deny_overrides
-  mcp_enforcement: gateway
+  ask_timeout: 86400
+  mcp_enforcement: auto
+  labels:
+    integrity:
+      initial: "0"
+      values: ["0", "1"]
   policies:
-    - name: bound-search-size
+    - name: bound_arxiv_batch_size
       type: rule
-      on: [tool.pre:arxiv_search]
-      check: {expr: "has(args.max_results) && args.max_results > 25"}
-      enforce: {action: deny, reason: Search batch exceeds the limit.}
-  filters:
-    - id: content-check
-      ref: reference:content-filter
-      on: [user.prompt, model.post, tool.post]
-  filter_policy:
-    categories:
-      pii: {action: redact, threshold: 0.7}
-    critical_categories: [pii]
-    timeout: 2s
-    fail_policy: fail_closed
-    streaming: {enabled: true, stream_first: false}
+      on: ["tool_call:arxiv_search"]
+      check:
+        lang: cel
+        expr: "has(args.max_results) && args.max_results > 25"
+      enforce:
+        action: redirect
+        params:
+          max_results: 25
+        reason: Cap single arxiv query batch size to 25 papers.
+    - name: cap_arxiv_calls
+      type: function
+      on: ["tool_call:arxiv_search"]
+      function:
+        path: myorg.policies.rate_limit
+        arguments:
+          limit: 10
+      set_labels: [integrity]
 
 sandbox:
-  provider: reference-container
-  template: python-reference
-  requirements: {cpu: 2, memory: 8Gi, gpu: 0}
-  limits:
-    max_duration_per_run: 10m
-    max_commands_per_day: 1000
-    accounting_scope: agent
-  files:
-    - {source: ./AGENTS.md, target: /workspace/AGENTS.md, mode: readonly}
-  ports:
-    - {port: 3000, protocol: tcp, visibility: private}
-  network:
-    default: deny
-    allowlist:
-      - {host: api.example.com, ports: [443], scheme: https, methods: [GET], path: /papers/*}
+  type: linux_bwrap
+  write_paths: ["."]
+  egress_rules:
+    - "GET export.arxiv.org/**"
+    - "POST api.anthropic.com/**"
 
-telemetry:
-  traces: {sample_ratio: 0.1, redaction_level: redacted}
-  trajectory:
-    format: ATIF
-    schema_version: ATIF-v1.8
-    record: [steps, tool_calls, observations, metrics]
-    sample_ratio: 1
-    encoding: jsonl
-    compression: zstd
-  metrics:
-    collect: [latency_ms, cost_usd]
-    dimensions: [agent_id, model]
-    latency_buckets: [10ms, 50ms, 100ms, 1s, 5s]
-    quantiles: [0.5, 0.95, 0.99]
-    max_cardinality: 1000
-  logs: {level: warn}
-  exporters:
-    - id: local-records
-      provider: local
-      signals: [traces, metrics, logs, trajectory]
-      config: {path: ./records}
-  audit:
-    additional_events: [research_export]
-
-access:
-  statements:
-    - sid: restrict-raw-trajectories
-      effect: deny
-      principal: {type: group, id: outsource-team}
-      actions: [read_raw]
-      resource: {type: trajectory, id: self/*}
+trajectory:
+  format: ATIF
+  schema_version: ATIF-v1.8
+  record: [steps, tool_calls, observations, metrics, reasoning_content, subagent_trajectories]
+  redact: ["sk-[A-Za-z0-9]+"]
+  sink: jsonl.zstd
 
 eval:
-  definition_id: research-regression
-  definition_version: '2'
-  auto_run: manual
-  benchmark: {path: evals/cases.jsonl, task_type: question_answering}
-  metrics:
-    - metric_id: correctness
-      direction: higher
-      aggregation: ratio
-      requires_reference: true
-      reference_field: expected_topics
-      scorer: {ref: builtin:exact_match, timeout: 5s}
-    - metric_id: latency_ms
-      direction: lower
-      aggregation: p95
-      scorer: {ref: builtin:latency_ms}
-    - metric_id: cost_usd
-      direction: lower
-      aggregation: mean
-      scorer: {ref: builtin:cost_usd}
-  gates:
-    - {metric: correctness, min: 0.85}
-    - {metric: latency_ms, max: 8000}
-    - {metric: cost_usd, max: 1.5}
-  robustness: {repeats: 3, variance_threshold: 0.05}
+  dataset: evals/cases.jsonl
   isolation: cow_sandbox
-  experiments:
-    design: paired
-    baseline: original
-    variants:
-      - {name: original, overrides: {}}
-      - name: concise
-        overrides:
-          instructions: Produce a concise answer with citations to supplied sources.
-    single_factor: true
-    sample_size: 2
-    seed: 42
-    metrics: [correctness]
-    primary_metric: correctness
-    min_effect: 0.02
-    significance: {method: bootstrap, confidence_level: 0.95, resamples: 10000}
-    decision_rule: improvement_and_gates
-
-plugin:
-  name: acme/research-kit
-  version: 2.0.0
-  description: Explicit exports from this Agent; packaging and publishing remain separate operations.
-  exports:
-    skills: [deep-search]
-    tools: [arxiv_search]
-    mcp: [citation-service]
-    hooks: [completion-observer]
-  files: [tools/search.py]
+  matrix:
+    harnesses: [claude-code, pi, deepseek-harness, omnigent]
+  evaluators:
+    - name: citation_groundedness
+      type: rag_groundedness
+      model: judge
+      min_score: 0.85
+    - name: used_search_before_synthesis
+      type: trajectory_match
+      config:
+        required_tool_order: [arxiv_search, synthesizer]
+  gates:
+    min_pass_rate: 0.9
+    max_cost_usd: 1.50

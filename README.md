@@ -1,79 +1,58 @@
-# Agent Spec — create and configure Agents with YAML
+# agent-spec — 跨 Harness 可组装智能体规范与适配实现（v0.1）
 
-This repository defines the YAML contract a platform uses to create, configure,
-validate, package, and eventually run Agents. **It currently implements schemas,
-offline validation, normalization, and conservative migration, not an Agent
-runtime, plugin marketplace, policy engine, or deployment service.**
+一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 通过配置生成与本地 MCP/Hook 运行时桥接，可同时适配 **Claude Code、Codex、Pi、DeepSeek Harness** 等不同智能体运行环境。
 
-The current format is **`spec_version: 2`**. Version 1 remains available through
-an isolated compatibility validator and frozen schemas. See [MIGRATION.md](MIGRATION.md).
-
-```bash
-python -m pip install -r requirements.txt
-python validator/agent_spec_validator.py --strict examples/minimal-agent/agent.yaml
-python validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
-python -m unittest discover -s tests -v
-```
-
-The example uses explicitly named **offline reference descriptors**. No model,
-network service, hook, sandbox, or scorer is executed by these commands. Real
-deployments supply trusted implementation descriptors:
-
-```bash
-python validator/agent_spec_validator.py agent.yaml --capabilities /trusted/catalog.json --strict
-python validator/agent_spec_validator.py agent.yaml --normalized-output agent.normalized.yaml
-```
-
-Unknown implementations produce `unverified` warnings and fail `--strict`.
-Successful validation never certifies deployment authorization, signature trust,
-resource enforcement, or an adapter's actual availability. The catalog is never
-implicitly read from an untrusted Agent bundle.
-
-| Top-level fields | Responsibility |
-|---|---|
-| `spec_version`, `name`, `version`, `description` | Identity and specification version |
-| `models`, `model` | Model definitions; selection, routing, and request overrides |
-| `harness`, `runtime` | Execution kernel; lifecycle hooks and whole-run limits |
-| `instructions`, `skills`, `tools`, `mcp`, `agents` | Instructions, skills, tool bindings, protocol services, subagents |
-| `io` | Optional business input/output schemas; omission keeps the platform chat contract |
-| `memory`, `rag`, `context` | Memory operations, knowledge access, context assembly and budgets |
-| `guardrails`, `sandbox`, `access` | Runtime policy, isolation requirements, Agent-local access rules |
-| `telemetry` | Traces, metrics, logs, ATIF trajectories, additional audit requirements |
-| `eval` | Offline evaluation, quality/cost gates, paired variant experiments |
-| `uses`, `plugin` | Versioned imports and explicit capability exports |
-| `workflow` | Optional reserved graph definition; execution remains deferred |
-
-Only `spec_version` and `name` are required. Absence does not have one universal
-meaning: optional capabilities are not enabled, while platform execution,
-authorization and mandatory auditing retain their platform baselines. The
-[specification](SPEC.md) defines these boundaries and all cross-block rules.
+## 目录结构
 
 ```text
-schema/                     Current modular JSON Schemas
-schema/v1/                  Frozen version-1 schemas, loaded in isolation
-validator/agent_spec_validator.py  CLI and compatibility entry point
-validator/v2_validator.py    Structural, semantic and capability checks
-validator/component_refs.py Explicit component selection and public-input binding
-validator/capabilities.py    Offline reference descriptors
-validator/migrate_spec.py    Conservative, non-overwriting migration CLI
-tests/                      v1 compatibility and v2 cross-contract regression tests
-examples/research-agent/     Complete offline v2 reference bundle
-examples/minimal-agent/      Smallest practical authoring example
-examples/capability-reuse/   Producer, consumer and explicit fixture catalog
-SPEC.md                     Normative v2 contracts
-IMPLEMENTATION.md           Implemented boundaries and proposed runtime interfaces
-MIGRATION.md                Breaking changes and conversion decisions
+agent-spec/
+├── SPEC.md                          # 规范定义文档 (v0.1)
+├── IMPLEMENTATION.md                # 编译器、运行时桥接服务与多底座 Adapter 架构设计
+├── VERIFICATION.md                  # Claude Code / Codex / Pi / DeepSeek Harness 适配与兼容性验证文档
+├── pyproject.toml                   # Python 包配置与 `agentspec` CLI 入口
+├── schema/                          # Draft 2020-12 JSON Schemas (v0.1)
+│   ├── agent-spec.schema.json       # 顶层智能体配置规范
+│   ├── plugin.schema.json           # 插件包清单规范 (兼容 Agent Plugins 1.1.0 + 参数声明 + 版本兼容约束)
+│   ├── skill.schema.json            # Agent Skills 技能与斜杠命令规范 (SKILL.md)
+│   ├── mcp.schema.json              # MCP 服务配置规范 (stdio / streamable-http / sse)
+│   ├── function-tool.schema.json    # OpenAI Function-Calling 工具规范
+│   └── trajectory.schema.json       # ATIF v1.8 运行轨迹规范
+├── agentspec/                       # 校验编译器、插件转换器、本地桥接服务与各 Harness Adapter
+│   ├── diagnostics.py               # 配置校验错误、插件版本不兼容提示与 SemVer 版本范围匹配
+│   ├── loader.py / compiler.py      # 多格式插件包读取与配置校验编译
+│   ├── plugin_packager.py           # 按 Harness 筛选兼容插件目录 & 跨生态插件包转换导出
+│   ├── guardrails.py / bridge.py    # 策略规则执行引擎与本地 MCP + Hook 回调服务
+│   ├── trajectory.py / runtime.py   # ATIF v1.8 轨迹记录与运行调度
+│   └── adapters/                    # claude_code.py · codex.py · pi.py · deepseek.py
+├── examples/
+│   ├── plugins/git-safety-mod/      # 通用与增强混合插件包示例
+│   ├── plugins/pi-ast-tools/        # Pi 专属扩展插件包示例
+│   ├── code-guardian/               # 同时支持生成四个 Harness 原生配置的样例
+│   └── research-agent/              # 含多模型、Memory、RAG 与跨底座评测配置的样例
+└── tests/
+    └── test_validator.py            # Schema 校验、兼容性检查、插件跨生态打包与运行闭环测试
 ```
 
-`plugin.exports` selects already-declared components for distribution. `uses`
-declares versioned dependencies; a destination slot explicitly selects an export
-with `use: package_alias/kind/name` (or `package_alias/kind` for a singleton).
-Dependencies never activate components implicitly. Public inputs are applied only
-through `plugin.bindings`, and the resolved configuration is validated again.
-The [reuse example](examples/capability-reuse/README.md) demonstrates the complete
-static path. Memory and RAG accept either the existing single configuration or
-an `instances` map; providers and context references are independent per instance.
+## 常用命令
 
-These declarations do not publish, execute, or grant permissions. Claude Code /
-DeepSeek output formats belong to future exporters;
-the platform's authoring schema is not bound to a third-party plugin manifest.
+依赖：`pyyaml`、`jsonschema`、`referencing`（Python >= 3.11）：
+
+```bash
+# 1. 校验 agent.yaml（Schema 结构、插件参数、引用完整性与目标 Harness 兼容性）
+PYTHONPATH=. python3 -m agentspec validate --strict examples/code-guardian/agent.yaml
+
+# 2. 检查本机已安装的 claude / codex / pi / dsh 版本，并核对是否满足插件版本要求
+PYTHONPATH=. python3 -m agentspec doctor examples/code-guardian/agent.yaml
+
+# 3. 按选定的 Harness 与版本号筛选可用的兼容插件（供平台前后端联动调用）
+PYTHONPATH=. python3 -m agentspec list-plugins examples/plugins --harness claude-code --harness-version 2.1.332
+
+# 4. 将插件一键打包转换为 Claude Code (.claude-plugin)、Codex 或 DeepSeek Harness 格式
+PYTHONPATH=. python3 -m agentspec build-plugin examples/plugins/git-safety-mod --target all --out /tmp/exported-plugins
+
+# 5. 将同一份 agent.yaml 生成四个目标 Harness 的原生可运行目录
+PYTHONPATH=. python3 -m agentspec build examples/code-guardian/agent.yaml --target all --out /tmp/agentspec-out
+
+# 6. 运行回归测试
+PYTHONPATH=. python3 -m unittest discover -s tests -v
+```
