@@ -17,7 +17,16 @@ from .runtime import SingleAgentRuntime, WorkflowRuntime
 
 def cmd_validate(args: argparse.Namespace) -> int:
     reg = HarnessRegistry()
-    compiler = SpecCompiler(reg.capabilities_map())
+    catalog = None
+    if getattr(args, "catalog", None):
+        try:
+            catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
+            if not isinstance(catalog, dict):
+                raise ValueError("catalog must be an object")
+        except (OSError, ValueError):
+            print("Cannot read catalog as a JSON object", file=sys.stderr)
+            return 2
+    compiler = SpecCompiler(reg.capabilities_map(), component_catalog=catalog)
     _plan, report = compiler.compile_file(args.spec, harness_override=args.harness)
     if _plan is not None and getattr(args, "execution", False):
         for issue in execution_issues(_plan):
@@ -169,6 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("spec", type=Path)
     p_val.add_argument("--harness", help="Override `harness.adapter` during validation.")
     p_val.add_argument("--strict", action="store_true", help="Treat degradation warnings as errors.")
+    p_val.add_argument("--catalog", type=Path, help="Trusted offline JSON catalog snapshot for implementation and resource-reference checks; does not grant access or load backends.")
     p_val.add_argument("--format", choices=["text", "json"], default="text")
     p_val.add_argument("--execution", action="store_true", help="Also check support for contracts required by an ordinary Agent run (not offline evaluation or management APIs).")
     p_val.set_defaults(func=cmd_validate)

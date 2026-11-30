@@ -1,0 +1,90 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "const": "0.1"
+    },
+    "kind": {
+      "const": "policy-package"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Version"
+    },
+    "rules": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tests": {
+      "type": "string",
+      "minLength": 1
+    },
+    "config_schema": {
+      "type": "object"
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Dependency"
+      },
+      "uniqueItems": true
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "memory_store",
+              "sandbox_template",
+              "telemetry_profile",
+              "identity_profile",
+              "credential",
+              "benchmark"
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "kind"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/PermissionRequest"
+      },
+      "uniqueItems": true
+    },
+    "integrity": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "signature": {
+      "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Signature"
+    }
+  },
+  "required": [
+    "spec_version",
+    "kind",
+    "name",
+    "version",
+    "rules",
+    "tests"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/policy-package.schema.json",
+  "title": "Policy artifact metadata; tests, signature verification and publication belong to the release service"
+}

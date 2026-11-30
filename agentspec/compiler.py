@@ -16,6 +16,7 @@ from . import SPEC_VERSION
 from .diagnostics import DiagnosticReport, satisfies_semver
 from .contracts import check_selection, select_plugin, finite_json
 from .platform_contracts import normalize_models, validate_platform, validate_eval, deep_merge
+from .references import CATALOG_URI, POLICY_URI, validate_references
 from .loader import (
     PluginResolver,
     load_yaml,
@@ -52,6 +53,8 @@ SCHEMA_FILES = {
     MCP_SCHEMA_URI: "mcp.schema.json",
     FN_SCHEMA_URI: "function-tool.schema.json",
     "https://agent-spec.dev/schemas/platform.schema.json": "platform.schema.json",
+    CATALOG_URI: "capability.schema.json",
+    POLICY_URI: "policy-package.schema.json",
 }
 
 _PLUGIN_PLACEHOLDER_RE = re.compile(r"\$\{PLUGIN_(?:ROOT|DATA)\}")
@@ -143,9 +146,10 @@ def _detect_dag_cycle(steps: list[dict[str, Any]]) -> list[str] | None:
 class SpecCompiler:
     """Compiles `agent.yaml` (and nested sub-agents / plugins) into an immutable `AgentPlan`."""
 
-    def __init__(self, capabilities_map: dict[str, HarnessCapabilities], *, model_capabilities: dict | None = None) -> None:
+    def __init__(self, capabilities_map: dict[str, HarnessCapabilities], *, model_capabilities: dict | None = None, component_catalog: dict | None = None) -> None:
         self._caps = capabilities_map
         self._model_capabilities = model_capabilities
+        self._component_catalog = copy.deepcopy(component_catalog)
         self._raw_schemas, self._reg = load_schema_registry()
         self._plugin_resolver = PluginResolver(
             schema_validator=lambda val, uri, loc, rep, sub: validate_json_schema(
@@ -228,6 +232,8 @@ class SpecCompiler:
         authored_spec = copy.deepcopy(spec)
         # ── Pass 1: JSON Schema validation ──────────────────────────────────
         validate_json_schema(spec, ROOT_SCHEMA_URI, self._raw_schemas, self._reg, prefix.rstrip("."), report)
+        if self._component_catalog is not None:
+            validate_json_schema(self._component_catalog, CATALOG_URI, self._raw_schemas, self._reg, "catalog", report, redact_values=True)
         if report.errors:
             return None
 
@@ -309,6 +315,12 @@ class SpecCompiler:
         platform_roots: dict[str, Path | None] = {}
         for pkg in active_plugins:
             for key, value in pkg.platform_facets.items():
+                if key == "models" and key in platform_values:
+                    for name, model in value.items():
+                        if name in platform_values[key] and not (pkg.override or pkg.plugin_id == "@self"):
+                            report.error("E_PLATFORM_FACET_COLLISION", f"{prefix}models.{name}", "duplicate named model requires explicit override")
+                        platform_values[key][name] = copy.deepcopy(model)
+                    continue
                 if key in platform_values and not (pkg.override or pkg.plugin_id == "@self"):
                     report.error("E_PLATFORM_FACET_COLLISION", f"{prefix}{key}", f"multiple plugins provide {key}; use override or select")
                 platform_values[key] = copy.deepcopy(value)
@@ -388,10 +400,12 @@ class SpecCompiler:
                 if merged_memory is not None and not (pkg.override or pkg.plugin_id == "@self"):
                     report.error("E_FACET_CONFLICT", f"{prefix}memory", "multiple plugins supply memory; use explicit override or component selection")
                 merged_memory = dict(pkg.memory)
+                platform_roots["memory"] = pkg.root_dir
             if pkg.rag is not None:
                 if merged_rag is not None and not (pkg.override or pkg.plugin_id == "@self"):
                     report.error("E_FACET_CONFLICT", f"{prefix}rag", "multiple plugins supply rag; use explicit override or component selection")
                 merged_rag = dict(pkg.rag)
+                platform_roots["rag"] = pkg.root_dir
 
         if isinstance(merged_rag, dict):
             seen_sources: set[str] = set()
@@ -467,7 +481,24 @@ class SpecCompiler:
 
             if isinstance(pkg.guardrails, dict):
                 if "filters" in pkg.guardrails:
-                    guard_extensions.setdefault("filters", []).extend(copy.deepcopy(pkg.guardrails["filters"]))
+                    filters = guard_extensions.setdefault("filters", [])
+                    package_keys = set()
+                    def filter_key(item):
+                        return ("name", item["name"]) if "name" in item else ("ref", item["ref"], item["stage_scope"])
+                    for item in pkg.guardrails["filters"]:
+                        key = filter_key(item)
+                        if key in package_keys:
+                            report.error("E_DUPLICATE_DECLARATION", prefix + "guardrails.filters", "a package cannot declare a filter/stage twice")
+                            continue
+                        package_keys.add(key)
+                        existing = next((i for i, old in enumerate(filters) if filter_key(old) == key), None)
+                        if existing is None:
+                            filters.append(copy.deepcopy(item))
+                        elif can_override:
+                            filters[existing] = copy.deepcopy(item)
+                        else:
+                            report.error("E_PLATFORM_FACET_COLLISION", prefix + "guardrails.filters", "duplicate filter/stage requires explicit override")
+                    platform_roots["guardrails.filters"] = pkg.root_dir
                 for key in ("filter_policy", "policy"):
                     if key in pkg.guardrails:
                         if key in guard_extensions and not can_override:
@@ -665,6 +696,12 @@ class SpecCompiler:
                                    inherited_harness=inherited_harness, host_probes=host_probes, report=report, validate_variants=False)
             validate_eval(eval_spec, set(model_pool), prefix, report, check_variant if validate_variants else None)
         telemetry = validate_platform(spec, default_model, merged_memory, merged_rag, guard_extensions, platform_roots, root, prefix, report)
+        references, permissions, eval_permissions, reference_controls = validate_references(
+            spec, merged_memory, merged_rag, guard_extensions, eval_spec, platform_roots, root, prefix,
+            self._component_catalog, report,
+            lambda value, uri, path: validate_json_schema(value, uri, self._raw_schemas, self._reg, path, report, redact_values=True),
+        )
+        unimplemented_controls.extend(reference_controls)
         trajectory = telemetry.get("trajectory", spec.get("trajectory", {"format": "ATIF", "schema_version": "ATIF-v1.8", "sink": "jsonl"}))
 
         # Validate companion on-disk Agent Plugins 1.1.0 files if present
@@ -688,8 +725,6 @@ class SpecCompiler:
                 **{k: k in spec for k in PLATFORM_FACETS}}, f"{prefix}exports", report)
             if policies_compiled or labels_merged or guard_extensions:
                 exports["guardrails"] = True
-            if spec.get("identity"):
-                exports["identity"] = True
         for idx, pattern in enumerate(trajectory.get("redact") or []):
             try:
                 re.compile(pattern)
@@ -739,6 +774,8 @@ class SpecCompiler:
             telemetry=telemetry, identity=copy.deepcopy(spec.get("identity", {})),
             guardrail_extensions=guard_extensions,
             platform_origins={k: str(v.resolve()) if v else None for k, v in platform_roots.items()},
+            reference_requirements=references, permission_requirements=permissions,
+            evaluation_permission_requirements=eval_permissions,
             deferred_features=tuple(
                 [f"harness.{k}" for k in ("max_iterations", "compaction", "retry", "config") if k in harness_block]
                 + [f"model.{k}" for k in (default_model or {}) if k != "name"

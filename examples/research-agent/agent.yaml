@@ -1,4 +1,4 @@
-# Full specification example; platform backends are declarations, not live implementations.
+# Portable Agent blueprint; references are resolved by the platform, not self-authorized.
 spec_version: '0.1'
 name: research-agent
 description: Researches a topic across the web, internal corpus, and arxiv, then synthesizes
@@ -120,7 +120,9 @@ agents:
 
     '
 memory:
-  provider: mem0
+  provider:
+    ref: mem0
+    version: 1.0.0
   mount: hybrid
   scopes:
   - per_session
@@ -128,12 +130,10 @@ memory:
   write_policy: auto_extract
   top_k: 5
   store: research-user-memory
-  management:
-    allow:
-    - list
-    - update
 rag:
-  provider: hybrid
+  provider:
+    ref: hybrid
+    version: 1.0.0
   mount: agentic
   sources:
   - name: internal-papers
@@ -175,10 +175,12 @@ guardrails:
     set_labels:
     - integrity
   filters:
-  - filter_id: prompt-guard
-    stage_scope: input
-  - filter_id: pii-filter
-    stage_scope: output
+  - stage_scope: input
+    ref: prompt-guard
+    version: 1.0.0
+  - stage_scope: output
+    ref: pii-filter
+    version: 1.0.0
   filter_policy:
     categories:
       pii:
@@ -194,14 +196,8 @@ guardrails:
       chunk_size: 200
       context_size: 50
   policy:
-    package:
-      version: 1.0.0
-      rules: ./rules
-      tests: ./rules/tests
-    publish:
-      require_tests_pass: true
-      rollback_on_failure: true
-      require_signature: true
+    ref: ./rules/policy.yaml
+    version: 1.0.0
 sandbox:
   type: linux_bwrap
   write_paths:
@@ -211,7 +207,8 @@ sandbox:
     - GET export.arxiv.org/**
     - POST api.anthropic.com/**
   provider:
-    type: platform-hosted
+    ref: platform-sandbox
+    version: 1.0.0
   template: python-3.12-research
   requirements:
     size: 2c8g
@@ -219,9 +216,9 @@ sandbox:
     docker_in_docker: false
     persistent_workspace: false
   limits:
-    max_commands_per_day: 1000
-    max_duration_per_run: 4h
-    max_cpu_hours_per_day: 8
+    max_commands: 1000
+    max_cpu_seconds: 600
+    max_disk_bytes: 1073741824
   exposed_ports:
   - 8080
   files:
@@ -232,73 +229,7 @@ sandbox:
   - host: api.anthropic.com
     scheme: bearer
     cred_id: research-model-key
-eval:
-  backend: default
-  definition_id: research-quality
-  definition_version: 1.0.0
-  auto_run: manual
-  benchmark:
-    id: research-cases
-    version: 1.0.0
-    task_type: tool_call
-  metrics:
-  - metric_id: groundedness
-    direction: higher
-    aggregation: mean
-    scorer: llm_judge
-    weight: 1
-  - metric_id: tool_use
-    direction: higher
-    aggregation: ratio
-    scorer: trajectory_match
-    weight: 1
-  correctness:
-    method: llm_judge
-    pass_rule: weighted
-    judge:
-      model: judge
-      rubric: Claims must be supported by cited sources.
-      seed: 42
-  robustness:
-    repeats: 3
-    perturbations:
-    - tool_failure
-    variance_threshold: 0.05
-  efficiency:
-    p95: 8s
-    token_limit: 10000
-  scorer:
-    timeout: 30s
-  gates:
-    min_pass_rate: 0.9
-    max_cost_usd: 1.5
-  isolation: cow_sandbox
-  matrix:
-    harnesses:
-    - claude-code
-    - pi
-  experiments:
-    variants:
-    - name: concise
-      config:
-        instructions: Research carefully and give a concise cited answer.
-    - name: detailed
-      config:
-        instructions: Research carefully and give a detailed cited answer.
-    assignment:
-      mode: paired
-      seed: 42
-    sample_size: 200
-    metrics:
-    - groundedness
-    - tool_use
-    significance:
-      method: bootstrap
-      alpha: 0.05
-    guardrails:
-    - metric: tool_use
-      min: 0.95
-    decision_rule: manual
+eval: evaluation.yaml
 hooks:
   events:
     Stop:
@@ -344,7 +275,6 @@ context:
     on_entry: compress
   compression:
     entry_compaction:
-      backend: builtin
       apply_to:
       - tool_result
       preserve:
@@ -352,11 +282,12 @@ context:
       - citation
       timeout: 500ms
       on_failure: passthrough
+      processor:
+        ref: tool-result-trimmer
+        version: 1.0.0
     compressor:
-      compressor_id: summary-example
+      ref: summary-example
       version: 1.0.0
-      methods:
-      - summary
     strategy: summary
     protected_spans:
     - system
@@ -366,12 +297,8 @@ context:
     timeout: 5s
     on_failure: fail
 telemetry:
-  backend: otel
-  endpoint: http://otel-collector:4317
-  protocol: grpc
   trace:
     sample_ratio: 0.1
-    retention: 7d
     redaction_level: redacted
   trajectory:
     format: ATIF
@@ -403,37 +330,16 @@ telemetry:
     - 0.99
   logs:
     level: warn
+  profile: research-observability
   audit:
-    backend: builtin
-    events:
-    - config_change
-    - permission_change
-    - secret_read
-    - data_delete
-    - approval_decision
-    - policy_publish
-    - bypass
-    - audit_query
-    retention: 180d
+    additional_events:
+    - research_source_export
 identity:
+  profile: research-worker
   permissions:
-    roles:
-    - name: research-viewer
-      description: Application-specific viewing role
-    bindings:
-    - principal:
-        type: group
-        id: research-team
-      roles:
-      - research-viewer
-    statements:
-    - sid: no-outsourced-raw-traces
-      effect: deny
-      principal:
-        type: group
-        id: outsource-team
-      actions:
-      - read_raw
+    require:
+    - actions:
+      - read
       resource:
-        type: trajectory
-        id: '*'
+        type: knowledge
+        id: research-papers

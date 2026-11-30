@@ -73,7 +73,10 @@ def export_plugin_for_target(
 
     if (pkg.platform_facets
             or any(k in (pkg.guardrails or {}) for k in ("filters", "filter_policy", "policy"))
-            or any(k in (pkg.memory or {}) for k in ("store", "management"))):
+            or "store" in (pkg.memory or {})
+            or isinstance((pkg.memory or {}).get("provider"), dict)
+            or isinstance((pkg.rag or {}).get("provider"), dict)
+            or isinstance((pkg.rag or {}).get("reranker"), dict)):
         raise ValueError("Target plugin exporters do not support platform declarations; refusing to drop them")
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []

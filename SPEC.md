@@ -80,7 +80,7 @@ guardrails:    { ... }           # rule(CEL) / function / prompt 策略
 sandbox:       { ... }           # linux_bwrap / darwin_seatbelt / container + egress_rules + credential_proxy
 trajectory:    { ... }           # ATIF v1.8 记录字段、正则脱敏与输出方式
 telemetry:     { ... }           # trace / trajectory / metrics / logs / audit
-identity:      { ... }           # Agent 范围内的授权声明；不能突破平台权限上限
+identity:      { ... }           # 运行身份引用与所需权限；声明不授予权限
 eval:          { ... }           # 评测数据集、评估器与多底座对比矩阵
 exports:       { ... }           # 从编译后的 Agent 选择要导出的能力，仅声明
 x-harness:     { ... }           # 目标底座专属透传配置
@@ -207,34 +207,31 @@ request/response 的宿主检查保持可用。MCP 工具白名单目前仅有 C
 
 ## 5. 平台能力增量契约
 
-只裁剪与已合入内容重复的配置入口，保留全部 11 个方面。协议仍为 `0.1`，
-必填顶层字段仍只有 `spec_version`、`name`。块内必填要求以 Schema 为准。
-`schema/platform.schema.json` 是主 Schema 引用的类型库，并非第二套协议或校验器。
+Agent YAML 描述行为、能力需求与逻辑资源引用。部署连接、人员授权、强制审计、
+租户配额和制品发布由平台管理。以下可选块不改变顶层仅 spec_version/name 必填。
+省略块不请求该扩展，但不能关闭平台基线。default 是契约注解，不会由 JSON Schema
+校验器自动填入所有对象；未实现的后端不能因为默认值存在就宣称可执行。
 
-| 方面 | 最终配置位置 | 与已有代码的关系 |
-|---|---|---|
-| 模型参数 | `model.modelParams`、`models.<id>.modelParams` | 兼容原推理参数，统一校验 |
-| 模型路由 | `model.routing` | 使用已有 `models`；兼容旧 `fallback_models`，不能双写 |
-| 运行时 | `runtime`、已有 `hooks` 与 `plugins` | Hook 沿用现有插件分发与事件；runtime 仅承担整次运行预算 |
-| 上下文 | `context` | 引用已有 memory/rag；替代重复的 harness.compaction 管理职责 |
-| 观测 | `telemetry` | ATIF 迁入 telemetry.trajectory；旧 trajectory 保留为兼容入口 |
-| 记忆 | `memory.store`、`memory.management` | 保留 provider、mount、scopes、write_policy |
-| 沙箱 | `sandbox` 的六组扩展 | 保留隔离类型，统一新网络入口和凭据引用 |
-| 护栏 | `guardrails.filters/filter_policy/policy` | 与现有 policies 同时约束，任何拒绝都不能解除 |
-| 授权 | `identity.permissions` | Agent 局部授权，平台/租户策略始终是上限 |
-| 评测 | `eval` 新字段 | 保留旧模式与 quality/cost gates、matrix、isolation |
-| 实验 | `eval.experiments` | 离线对比声明，不执行上线或流量分配 |
+本 PR 未合入的旧草案字段直接收敛，不维护错误职责的兼容别名；已合入主分支的
+模型参数、hooks、memory/rag 字符串 provider、trajectory、旧 sandbox/eval 保持兼容。
+版本仍为 0.1，Schema 类型库共用同一编译器，不创建另一套协议路径。
 
-**省略与默认值。** 不写可选块表示不请求该扩展，不能关闭平台强制的隔离、审计、
-授权或脱敏。编译器不会把 Schema 的 `default` 注解自动填入所有对象；以下默认是
-执行器应遵守的契约，不表示对应后端已经实现。当前缺少后端时执行准入拒绝。
-未声明的资源上限由平台配额决定，不表示无限。时长使用正数字符串，例如 `500ms`、
-`5s`、`2m`、`4h`、`30d`。百分比带 `%`；token 数为整数，不能混用小数 token。
-`${ENV}` 保持部署期引用；校验器不取出秘密。后端参数、请求头和凭据应使用引用。
+| 方面 | Agent 的位置与职责 |
+|---|---|
+| 模型参数/路由 | model.modelParams/routing，复用 models |
+| 运行时/Hook | runtime 全运行预算；hooks/plugins 现有事件与分发 |
+| 上下文 | context 组装结果，引用 memory/rag 或注册的 retriever |
+| 观测 | telemetry 观测需求、配置 profile 引用、附加审计事件 |
+| 记忆 | memory.provider/store、Agent 读写策略；开发者管理授权在平台 |
+| 沙箱 | sandbox 的提供者/模板引用、运行资源请求与局部限制 |
+| 护栏 | guardrails 的过滤器/规则包引用及处理策略 |
+| 身份 | identity 仅供 Agent 声明运行身份引用和所需权限，不可由 Plugin 或 exports 携带 |
+| 评测/实验 | eval 可选附件，实验和运行权限分开，不自动发布 |
 
-环境 endpoint/params 属于平台准入后的绑定信息，不能允许 Agent 作者任意替换
-审计或授权后端。平台强制配置始终优先。eval 与 memory.management 是附属定义；
-普通 run 不执行离线实验、不开放管理 API，也不因这些服务未实现而被阻断。
+时长为正数字符串，如 500ms/5s/2m/4h/30d，百分比带 %，token 数为整数。
+组件实现使用第 6 节 ComponentRef，环境资源使用 BindingRef。引用不会触发下载、
+连接、秘密读取或代码加载。完整示例在 examples/research-agent，评测与规则包
+分别位于 evaluation.yaml 和 rules/policy.yaml。
 
 ### 5.1 模型参数与模型路由
 
@@ -282,180 +279,238 @@ PostToolUse、Stop、SubagentStart、SubagentStop。Stop 表示一次响应结�
 持久会话被销毁，不另造含义不明的 session.end。
 Hook 修改输入后须复核护栏；Hook 不得将拒绝或待审批改为放行。
 
-### 5.3 context
+### 5.3 context：统一组装，不重复检索系统
 
-`context.assembly.budget` 必填。sources 可引用已配置的 `memory` 或 `rag.<来源名>`，
-或者独立声明 `index` 与 `endpoint`；两种方式互斥，防止重复配置同一检索连接。
-来源还有 name（必填且唯一）、top_k（默认 5）、priority、timeout（默认 2s）、headers。
-启用 context 时，由它统一组装已有 memory/rag 的检索结果；不得再重复自动注入同一份内容。
-`max_sensitivity` 支持 public / internal / confidential，默认 internal；敏感级别不能
-替代来源 ACL，来源不得自行提升权限。
-
-| 字段 | 语义 |
-|---|---|
-| `assembly.budget` | 所有输入内容的总预算，含系统指令、工具定义、对话和检索；百分比以实际模型容量减去输出预留为基数 |
-| `reserve_for_conversation` | budget 中给系统/工具/对话保留的部分，默认 25% |
-| `quotas` | 键为来源名；百分比基于扣除 reserve 后的检索预算；合计不能超额，未分配余额在未指定来源间平分 |
-| `history` | max_turns（默认 20）、summarize_beyond: summarize / drop |
-| `dedupe` | strategy: exact / semantic、threshold（默认 0.9）、scope: within_source / cross_source；默认 exact，语义去重须绑定提供者 |
-| `conflict.strategy` | mark / newest / source_priority，默认 mark；标记冲突不能冒充事实裁决 |
-| `on_overflow` | compress / drop / fail；默认 fail，不隐式选择有费用的模型压缩器 |
-| `on_entry` | 选填 compress，每条工具结果进入时先压缩；必须同时给 entry_compaction |
-| `compression.entry_compaction` | backend（builtin / tokenjuice / custom:name）、apply_to（tool_result）、preserve（error/citation）、timeout、on_failure（passthrough/truncate） |
-| `compression.compressor` | compressor_id、version、methods；不默认绑定 llmlingua 或任意第三方库 |
-| `compression.strategy` | truncate / summary / hybrid / algorithmic；须在声明的 methods 内 |
-| `compression.trim` | actions（drop_oldest_history / drop_by_priority / head_tail_keep）及 head_tail 的 head、tail（保留条目数） |
-| `compression.protected_spans` | system、tool_call_and_result 必须保留；默认同时保护 error、citation |
-| `compression.timeout/on_failure` | 默认 5s、fail；可选 fallback_truncate / return_original / fail |
-
-混合 token/百分比预算需要模型容量，无法计算时不猜测。模型降级后必须按目标容量
-重新组装。压缩后的内容仍需按总预算检查；return_original/passthrough 不是绕过
-上限的许可。系统指令、工具协议成对结构不能被截断；受保护内容本身超额时失败。
-显式 context 与 harness.compaction 不能并存，避免两个压缩器争用历史。
-
-### 5.4 telemetry
-
-technical trace、Agent trajectory、metrics、logs、audit 是不同数据流。
-`telemetry.trajectory` 直接复用旧 trajectory 的 format/schema_version/record/redact/
-sink/path 六个字段与 ATIF；顶层 trajectory 作为兼容别名。双写必须完全相同。
-ATIF 不塞入 technical trace，采样 trace 不代表丢弃审计。
+sources[] 必须有唯一 name，二选一：ref 指向 memory 或 rag.<来源名>；或 retriever
+为 ComponentRef。其余来源参数为 top_k（默认 5）、priority、timeout（默认 2s）。
+不在来源中再填 endpoint/headers/index；特殊检索输入由 retriever.config 的 Schema
+约束，连接和凭据通过平台资源绑定。启用 context 后不得再重复自动注入同一内容。
+max_sensitivity 为 public/internal/confidential，默认 internal，不代替来源 ACL。
 
 | 字段 | 契约 |
 |---|---|
-| `backend/endpoint/protocol` | local / otel / datadog / jaeger / prometheus / langfuse / clickhouse / custom:name；grpc / http；具体后端须支持请求的数据流 |
-| `auth.header` | 请求头映射，仅使用凭据/环境引用 |
-| `batch/retry/overflow` | batch: size/interval/timeout；retry: max/backoff；overflow: drop_oldest/drop_newest，仅适用于普通观测 |
-| `redaction/resource_attributes/semconv_version` | 附加脱敏属性名、资源标识、语义版本；不能关闭平台脱敏或伪造 tenant_id |
-| `trace` | sample_ratio（0..1）、slow_threshold、late_grace、redaction_level（hash/redacted）、retention；不开放 raw 旁路 |
-| `metrics` | collect、dimensions、latency_buckets（严格递增的毫秒边界）、quantiles（0..1）；p50/p95/p99 不是直方图桶 |
-| `logs` | level（debug/info/warn/error）、include |
-| `audit` | backend 必填；endpoint/token_env/events/retention/export，export: {format: syslog/CEF/OCSF/HTTP, target} |
+| assembly.budget | 必填；所有输入的总预算，包括系统、工具、对话、检索；百分比以实际模型容量减输出预留为基数 |
+| reserve_for_conversation | 给系统/工具/对话预留 budget 的部分，默认 25% |
+| quotas | 来源名到额度；百分比基于扣除 reserve 后的检索预算；不得超额，余额在未指定来源间平分 |
+| history | max_turns（默认 20）、summarize_beyond: summarize/drop |
+| dedupe | strategy: exact/semantic、threshold（默认 0.9）、scope: within_source/cross_source；默认 exact |
+| conflict.strategy | mark/newest/source_priority，默认 mark，不冒充事实裁决 |
+| on_overflow/on_entry | overflow: compress/drop/fail，默认 fail；entry 可显式 compress，并必须提供 entry_compaction |
+| compression.compressor | ComponentRef；非 truncate 策略或 on_overflow:compress 必须声明；不默认安装第三方压缩器 |
+| compression.strategy | truncate/summary/hybrid/algorithmic；目录须声明支持所选方法 |
+| entry_compaction | processor: ComponentRef 必填，须支持 tool_result；apply_to: [tool_result]、preserve: [error,citation]、timeout、on_failure: passthrough/truncate |
+| trim | actions: drop_oldest_history/drop_by_priority/head_tail_keep；head_tail 的 head/tail 是条目数 |
+| protected_spans | system/tool_call_and_result 必须保留，默认也保护 error/citation |
+| timeout/on_failure | 默认 5s/fail，可选 fallback_truncate/return_original/fail |
 
-审计八项必选事件：config_change、permission_change、secret_read、data_delete、
-approval_decision、policy_publish、bypass、audit_query；可增加不可减少。省略 events
-继承此集合，省略 audit 仍不能关闭平台审计。审计不参与采样和普通队列丢弃策略；
-不可变存储、落盘失败策略、租户最低保留期限由平台执行。写一个 S3 后端名称并不
-代表已实现 WORM。示例保留 180d 仅为配置示例，不是平台合规承诺。
+混合 token/百分比预算需要容量，无法计算时报错；降级到其他模型后重新计算。
+return_original/passthrough 不绕过最终预算检查；受保护内容自身超额时失败。
+context 与 harness.compaction 不能同时管理历史。语义去重、压缩、检索实际执行
+由未来上下文服务实现，声明合法不代表这些算法已经接入。
 
-### 5.5 memory
+### 5.4 telemetry：需求与采集基础设施分离
 
-`store` 为库 id，省略沿用服务默认库；`management.allow` 为 create/update/delete/list
-的允许集合，省略不开放管理动作。这声明的是开发者管理接口能力，最终还受调用者
-授权约束；不改变 Agent 的 write_policy。readonly Agent 可以有经授权的库管理员。
-已有 provider、mount、scopes、top_k、write_policy 均保留。
-
-共同条目类型为 platform.schema.json 的 MemoryEntry：id、content、type、scope、
-subject、source 必填；metadata、expires_at 可选（RFC3339 或 null）。scope 为
-per_session/per_user/cross_user。只定义数据契约，未实现管理/迁移/检索服务；条目字段
-与 ACL 身份由服务校验，不能让 Agent 自报 subject 获取他人记忆。
-
-### 5.6 sandbox
-
-| 扩展 | 字段 |
-|---|---|
-| 提供者与镜像 | provider: {type, params?}；type 为 platform-hosted/self-hosted/第三方 id；template 与 container_image 二选一；写 provider 时必须给镜像来源 |
-| 资源需求 | requirements.size/gpu/docker_in_docker/persistent_workspace；缺省由平台资源档决定 |
-| 限额 | limits.max_commands_per_day/max_duration_per_run/max_cpu_hours_per_day；平台配额永远是上限 |
-| 端口 | exposed_ports，1..65535 且不重复；仅请求可路由端口，不自动公开到互联网 |
-| 文件 | files[]: {source, target, read_only?}；read_only 默认 true，source 相对所属 Agent/插件根，target 是沙箱内绝对路径 |
-| 网络 | network.allowlist；空数组不放行外部地址；主机名或“METHOD 主机/路径”，需要 L7 的规则须由具备能力的代理执行 |
-
-旧 type/write_paths/container_image 仍兼容。`network` 与旧 allow_network/egress_rules
-互斥；不把宽放行转换成隐含的受限策略。type:none 不能携带提供者或隔离配置。
-credential_proxy 条目保留 host/scheme/header 等字段；cred_id 与旧 from_env 必须
-二选一，id 不等于明文凭据。文件存在性、包内路径和目标去重在静态阶段检查；
-镜像可用性、DNS/重定向/实际连接 IP、端口鉴权和配额计数由后端准入执行。
-
-### 5.7 guardrails
-
-`filters[]` 项为 `{filter_id, stage_scope: input|output, config?}`；同一过滤器同一阶段
-不得重复。`filter_policy.categories` 为类别到 `{action, threshold?}` 的映射，
-action 为 redact/block/warn/allow，threshold 在 0..1。filter_policy 必须有 filters。
-critical_categories 必须已声明，关键类别失败/超时始终阻断；一般类别遵守
-fail_policy（默认 fail-closed）。timeout 默认 200ms。
-
-streaming 包含 enabled/chunk_size/context_size/stream_first/parallel。chunk_size 与
-context_size 是字符数，stream_first 默认 false；涉及 block/redact 不允许先发内容
-再检测。rule_pack: {version, signature?} 指向过滤规则版本。
-
-`policy.package` 必须包含 version/rules/tests，后两者为包内目录；可选 integrity
-（sha256 摘要）和 signature（algorithm/key_id/value）。摘要不是签名。`policy.publish`
-包含 require_tests_pass/rollback_on_failure/require_signature，显式填写时均只能为 true。
-包在编辑阶段可未签名；发布器必须在校验用例通过后签名并满足 require_signature。
-现阶段只检查目录和结构，不宣称已经执行用例、验签或发布。旧 policies 仍生效；
-内容过滤、包规则、内联规则任何一层拒绝即拒绝，Hook 无权放行。
-
-### 5.8 identity
-
-`permissions.backend` 支持 platform-engine、iam-delegate（params.endpoint/auth/
-role_mapping/timeout）、policy-engine（params.engine/bundle_url/sync_interval）。
-省略 backend 沿用租户配置；声明委派地址不是授权用户更换租户策略引擎的许可，
-平台必须审批/绑定提供者。identity 不承担登录认证、密钥存储或 Agent 初始凭据。
-
-`roles[]` 为 `{name, description?}`，不能重定义 approver/auditor/bypass-role/agent-dev。
-`bindings[]` 为 `{principal: {type: user|group, id}, roles: [...]}`。
-`statements[]` 必填 sid、effect（显式 allow/deny）、principal（role/user/group + id）、
-actions、resource（type + id）；action 支持 `*`，资源 id 支持通配。sid 唯一，角色
-引用必须存在。拒绝优先，无授权命中默认拒绝，不能因 Agent 写 allow 扩大租户权限。
-省略本块沿用平台授权；内置 bypass-role 也不绕过平台强制边界。
-有效授权以平台已允许的范围为上限，再应用 Agent 局部限制与双方 deny；只有 deny
-的局部策略不凭空授予权限，也不删除平台已有的 allow。无授权命中指合并继承后仍
-没有合法授权。角色绑定本身亦需平台批准，不能通过写入 group id 冒充组成员。
-
-### 5.9 eval 与 experiments
-
-eval 仍可内联或使用外部 YAML 路径。新模式必填 definition_id/definition_version/
-benchmark/metrics；benchmark: {id, version, task_type}。backend 默认 default，
-auto_run 默认 manual，可显式 on_create，避免创建 Agent 就隐式花费评测费用。
+profile 为 BindingRef，平台决定它实际使用哪些 Collector、导出器和存储。
+Agent 不配置 backend/endpoint/auth/protocol/batch/retry/overflow/semconv_version，
+也不能配置审计保留期限或关闭强制审计。选择逻辑 profile 本身仍需平台授权。
 
 | 字段 | 契约 |
 |---|---|
-| `metrics[]` | metric_id、direction: higher/lower、aggregation: mean/p50/p95/ratio、scorer 必填；可选 config（评分器参数）、requires_reference、weight（正数），id 唯一 |
-| `correctness` | method: reference/assertions/llm_judge；对应必须提供 reference_field/assertions/judge；pass_rule 为 all/any/weighted，weighted 要求各指标权重 |
-| `correctness.assertions[]` | path/op/value 条件；op 为 Schema 中列出的比较操作；不执行任意脚本 |
-| `correctness.judge` | model、rubric 必填，seed 可选；引用命名模型或 provider/model |
-| `robustness` | repeats（默认 1）、perturbations（typo/paraphrase/adversarial/prompt_injection/tool_failure）、variance_threshold |
-| `efficiency/scorer` | p95 为正时长、token_limit 为 token 数；scorer.timeout 为正时长，默认 30s |
-| `gates` | 保留 min_pass_rate、max_cost_usd 与旧 max_p95_latency_s；新 efficiency.p95 与旧延迟门槛不能双写 |
-| `isolation/matrix` | 保留原结构；matrix.models 必须为模型池引用或 provider/model |
+| trajectory | 复用旧 ATIF 的 format/schema_version/record/redact/sink/path；旧顶层 trajectory 兼容，双写须一致 |
+| trace | sample_ratio: 0..1、slow_threshold、redaction_level: hash/redacted；受平台最严格要求约束 |
+| metrics | collect/dimensions/latency_buckets（严格递增的毫秒边界）/quantiles（0..1）；桶不是 p95 分位数 |
+| logs | level: debug/info/warn/error、include |
+| redaction/resource_attributes | 额外脱敏属性及应用标签；禁止自行设置 tenant_id/agent_id/principal_id |
+| audit.additional_events | 仅增加业务事件；不能替换平台事件集、设置采样或清理策略 |
 
-metrics 定义“怎么算每项分数”，correctness 定义公共答案/断言/裁判配置及通过规则；
-scorer id 是平台注册的评分器，不是 YAML 内可执行代码。旧 dataset/evaluators
-整体模式继续兼容，与 benchmark/metrics 新评分模式不能混搭；质量与成本 gates
-没有被 efficiency 替代。评测隔离和人工审批不因为离线模式被绕过。
+平台审计基线包含 config_change/permission_change/secret_read/data_delete/
+approval_decision/policy_publish/bypass/audit_query。不可变存储、失败策略与最低
+保留期限由平台保证，本仓库不实现或认证这些保证。ATIF 与技术 trace 分开处理。
+
+### 5.5 memory：运行行为与管理授权分离
+
+保留 provider/mount/scopes/write_policy/top_k。provider 字符串兼容旧写法，也可用
+ComponentRef。新写法的参数只放 provider.config，不能与旧 memory.config 双写。
+store 为 BindingRef，省略沿用服务默认库。rag.provider 同理，rag.reranker 亦可使用
+ComponentRef；现有 RAG 来源和协议继续兼容。
+
+不在 memory 中声明开发者管理 CRUD 授权。write_policy 只约束 Agent，库管理员的
+权限由平台独立管理。共同 MemoryEntry 包含 id/content/type/scope/subject/source，
+可选 metadata/expires_at（RFC3339 或 null）；scope 为 per_session/per_user/cross_user。
+服务验证实际主体与 ACL，不能信任 Agent 自报 subject。本条目 Schema 不实现管理 API。
+
+### 5.6 sandbox：资源需求，不是租户配额制度
+
+| 字段 | 契约 |
+|---|---|
+| provider | ComponentRef；平台选择/批准对应执行实现，不在 Agent 中嵌接入端点或管理员凭据 |
+| template | BindingRef；与 container_image 二选一；显式 provider 必须有镜像来源 |
+| requirements | size/gpu/docker_in_docker/persistent_workspace；请求布尔能力为 true 时目录必须支持 |
+| limits | max_commands、max_cpu_seconds、max_disk_bytes；单次 Agent run 的沙箱命令次数、累计 CPU 秒、工作区磁盘字节上限 |
+| exposed_ports | 1..65535 且不重复；只请求可路由端口，不自动公开到互联网 |
+| files | {source,target,read_only?}，默认只读；源相对所属 Agent/Plugin 根，目标为沙箱内绝对路径，禁止越界和重复目标 |
+| network.allowlist | 主机名或 METHOD 主机/路径；空数组不放行，L7 规则需要对应代理能力 |
+| credential_proxy | 保留 host/scheme 等，cred_id 引用平台凭据；与旧 from_env 二选一，不读取秘密 |
+
+原 type/write_paths/container_image 等继续兼容；type:none 不能携带隔离配置。
+network 与旧 allow_network/egress_rules 互斥。总运行时长统一在 runtime.max_duration；
+每日命令/CPU 配额、资源档供给、实际地址检查和端口鉴权属于平台，不放进 Agent。
+省略局部限制不表示无限，实际执行同时受平台上限约束。
+
+### 5.7 guardrails：执行策略与制品发布分离
+
+filters[] 采用 ComponentRef 的 ref/version/config/requires，另有必填 stage_scope:
+input/output。可选 name 区分实例，使同一实现能以不同参数多次使用；存在 name 时
+以 name 为合并键，否则以 ref+stage 为键。跨包重复必须显式覆盖，单包内重复报错。目录必须
+支持相应阶段。filter_policy.categories 为类别到 {action,threshold?}，action 为
+redact/block/warn/allow；threshold 在 0..1。策略需要过滤器，critical_categories
+必须已声明，关键类别失败/超时必须阻断，一般类别遵守 fail_policy，默认 fail-closed。
+timeout 默认 200ms。streaming 的 enabled/chunk_size/context_size/parallel 保留，
+chunk/context_size 单位为字符，stream_first 默认 false；block/redact 禁止先放流。
+filter_policy.rule_pack 也采用 policy 类 ComponentRef，不自报签名替代注册制品。
+
+policy 为 ComponentRef，引用已发布规则包，或引用包内 ./rules/policy.yaml 草稿。
+policy.yaml 遵循 policy-package.schema.json：spec_version/kind/name/version/rules/tests
+必填，rules 为包内规则文件，tests 为包内用例目录；可声明 config_schema、依赖、资源、
+所需权限、integrity/signature。路径相对清单目录且不得越界。摘要不是签名。
+
+Agent 中不再出现 policy.package/publish。测试执行、签名验证、不可变版本、发布和
+回滚由平台制品服务完成。编译只检查清单、配置和文件存在性，本地包始终记录为
+local_draft，不因为写了 signature 就标记已认证。旧 policies 继续累积约束，任何
+拒绝都不能由 Hook 或另一层 allow 解除。
+
+### 5.8 identity：声明运行身份及权限需求，不授权
+
+identity.profile 为 BindingRef；permissions.require[] 项为
+{actions: [...], resource: {type, id}}。没有 effect、principal、角色或人员绑定。
+这是申请的最小访问能力，平台按部署主体、租户策略、资源 ACL 和约束审批；
+不能通过写 require 获取额外权限，也不能借 profile 名称冒充其他主体。
+省略 identity 沿用部署环境授权基线，不产生全权限默认值。
+
+identity 只属于 Agent，不作为 Plugin 贡献或 exports 对象。否则导入业务能力就
+可能顺带携带发布者的运行身份。组件自己的权限需求在可信实现目录/规则制品中
+声明，编译器汇总选中组件及其依赖的权限请求，交由平台审批，而非写入授权结果。
+平台的人类用户访问控制、记忆管理授权和 IAM 引擎配置在本规格之外。
+
+### 5.9 eval 与 experiments：可选离线附件
+
+eval 可内联或引用外部 YAML。新模式必填 definition_id/definition_version/benchmark/
+metrics；benchmark 为 {id,version,task_type}。backend 可兼容字符串或使用 evaluator
+类 ComponentRef。auto_run 默认 manual，可显式 on_create；创建服务需另外实现该行为。
+
+| 字段 | 契约 |
+|---|---|
+| metrics[] | metric_id/direction(higher/lower)/aggregation(mean/p50/p95/ratio)/scorer 必填；requires_reference/weight 可选，id 唯一 |
+| scorer | 原字符串 id 兼容；新 ComponentRef 由可信目录校验参数，参数只放 scorer.config，不能与旧 metrics[].config 双写 |
+| correctness | method: reference/assertions/llm_judge；对应提供 reference_field/assertions/judge；pass_rule: all/any/weighted，weighted 要求指标权重 |
+| assertions/judge | assertion 为 path/op/value；judge 为 model/rubric/seed，模型引用要有效 |
+| robustness | repeats（默认 1）、perturbations: typo/paraphrase/adversarial/prompt_injection/tool_failure、variance_threshold |
+| efficiency/scorer.timeout | p95 为正时长，token_limit 为 token 数；公共评分超时默认 30s |
+| gates/isolation/matrix | 保留质量、成本、隔离、模型/底座矩阵；efficiency.p95 不与旧 max_p95_latency_s 双写 |
+
+旧 dataset/evaluators 模式保留，不能混入新 benchmark/metrics 评分模式；efficiency
+不替代质量/成本门槛。评测后端、评分器及其依赖的权限单独保存，不能扩大普通运行
+权限。普通运行不执行评测或实验，也不因其执行服务缺失而被阻断。
 
 experiments 必填 variants/assignment/sample_size/metrics/significance/decision_rule。
-variant 为 `{name, config}`；config 是 Agent 字段覆盖，提示词使用 instructions，
-不另造 prompt 字段。对象递归合并，数组整体替换，各变体合成后再走 Agent 校验，
-默认允许比较完整配置版本；显式 single_factor:true 时只允许一个配置路径不同，
-数组作为一个因素，此检查不构成因果推断证明。变体的相对路径按 Agent 根解析，
-未覆盖的插件资源仍归属原插件；同一试验不改授权、审计或发布配置。
+variant 的 config 是 Agent 字段覆盖（提示词用 instructions），对象递归合并、数组
+整体替换，合成后重新编译。默认允许完整版本比较；single_factor:true 仅检查一个
+配置路径不同，不构成因果推断证明。变体不直接修改身份/观测；插件也不能携带身份。
+相对路径按 Agent 根解析，未覆盖的插件文件仍归属原包。
 
-| 字段 | 契约 |
+paired 使用同一批题，不填 ratios；random/stratified 每变体一个正比例、合计 1，
+stratified 必须给 strata；fixed 必须给包内 assignment_file，可不填 ratios。
+sample_size 至少 2，paired 为共享题目数，分组为总题目数。统计实现另检查样本数、
+功效与多重比较；t_test/bootstrap 用 alpha，bayesian 用 posterior_probability。
+metrics 必须引用已声明指标，guardrails 门槛 min<=max。decision_rule 只生成发布建议，
+不授予自动部署权限。评测与统计服务不在本次实现范围。
+
+## 6. 统一引用、组合与准入契约
+
+统一接入语义，不强行统一所有业务字段。已有 MCP/Skill/Hook/Plugin 的专用格式、
+模型标识和提供者字符串继续兼容；新增实现入口使用同一 ComponentRef。
+
+```yaml
+memory:
+  provider:
+    ref: memory/mem0
+    version: "1.2.3"
+    config: { namespace: research }
+    requires: [search]
+  store: user-memory
+  write_policy: readonly
+telemetry:
+  profile: research-observability
+identity:
+  profile: research-worker
+  permissions:
+    require:
+      - actions: [read]
+        resource: { type: knowledge, id: research-papers }
+```
+
+ComponentRef 的 ref 必填；version 为精确 SemVer（含预发布/构建标识），不接受 latest
+或范围；config 是实现参数；requires 是所需能力，不能据此自证实现已经支持。
+同一编译中一个逻辑实现 id 只选一个 kind/版本；可多次用不同参数。省略 version
+时由平台目录快照提供已选版本，保存到编译结果，执行时不得重新浮动解析。
+Plugin 包的已有版本范围规则不变，它解决包兼容，ComponentRef 解决实现选择。
+
+BindingRef 为字符串或 {ref}，不允许 version/config/endpoint/auth。它指向资源实例
+或受控环境配置；目录记录 kind/revision，平台负责实际连接和授权。实现版本和
+环境实例修订不是同一概念。benchmark 的声明版本须与目录中的资源修订一致。
+
+### 6.1 可信目录与校验
+
+capability.schema.json 定义目录快照 {components,bindings}，由调用方通过
+SpecCompiler(component_catalog=...) 或 validate --catalog <file.json> 提供，不能
+放进 agent.yaml。示例 catalog.example.json 只是可重复测试数据，不能冒充生产目录。
+
+components 按 ref 索引，每项必填 kind/version/contract/config_schema，可选
+capabilities/dependencies/resources/permissions/integrity。kind 包括 memory/rag/
+retriever/compressor/filter/policy/sandbox/scorer/evaluator/reranker；对应契约标识为
+agentspec.<kind>/v1。该标识描述插槽语义版本，不证明实现代码或行为测试已通过。
+各实现仍需遵守自己的输入输出、生命周期和失败协议，后端接口不在本次实现。
+
+dependencies[] 复用 ComponentRef 并加必填 kind；resources[] 为 {ref,kind}；
+permissions[] 为权限请求，不是授予。bindings 按 ref 索引，每项 kind/revision 必填，
+kind 为 memory_store/sandbox_template/telemetry_profile/identity_profile/credential/benchmark。
+目录不包含连接秘密；不得允许 Agent 作者提交目录绕过平台审批。
+
+编译检查类型和契约版本、精确实现版本、参数 JSON Schema、显式和插槽推导的能力
+（如过滤阶段、压缩方法、GPU）、依赖闭包、循环/深度、资源类型及修订。Schema
+解析只用本地注册表，不联网加载外部 $ref；错误不回显配置值。config_schema
+负责验证，不自动填充所有 default。存在目录但缺项/不匹配会失败；未提供目录时
+记录 unresolved 及信息提示，不能宣称外部引用已验证。
+
+AgentPlan.reference_requirements 保留来源、kind、版本/修订、状态、依赖与权限来源。
+resolved 仅表示元数据吻合；local_draft 仅表示本地制品可检查。摘要与签名声明均
+不等于校验通过。permission_requirements 与 evaluation_permission_requirements
+分别记录运行和评测需求；它们都不能替代实际授权。
+
+### 6.2 组合、冲突、覆盖与资源归属
+
+| 类型 | 规则 |
 |---|---|
-| `assignment.mode` | paired: 同一批题给每个变体，禁止 ratios；random: 随机分组；stratified: 必须给 strata；fixed: 必须给包内 assignment_file |
-| `assignment.ratios/seed` | random/stratified 每变体一个正比例，合计 1；fixed 可省略 ratios，以文件分组为准；seed 用于可复现 |
-| `sample_size` | paired 为共享题目数；分组为总题目数，再按比例分配；至少 2，实际检验还须检查各组样本数和统计功效 |
-| `metrics` | 要比较的 eval.metrics id，不接受未声明指标 |
-| `significance` | t_test/bootstrap 用 alpha；bayesian 用 posterior_probability，不混用 p 值和后验概率 |
-| `guardrails[]` | {metric, min?, max?}，至少一个阈值且 min <= max |
-| `decision_rule` | manual 或 ship_if_significant_and_guardrails_pass；后者仅产出发布建议，不授权自动上线 |
+| 命名集合 | models 按名称合并，已有 tools/mcp/skills 沿用名称规则；重复须显式 override，@self 最后覆盖 |
+| 过滤器集合 | 优先按实例 name，否则按 ref+stage_scope 合并；跨包重复须 override，单包内重复报错 |
+| 单例策略块 | model/runtime/context/telemetry/sandbox/eval、memory/rag 和 filter_policy/policy 整块替换，不猜测深合并 |
+| Hook | 沿用已有事件列表追加，不造第二套注册体系 |
+| 安全和身份 | 包内 guardrails 随选择保留；identity 不属于插件；所需权限仅由实际选中组件及其依赖汇总 |
+| 文件资源 | 按所属 Agent、Plugin 或制品清单根解析，拒绝越界；引用与配置不读取实际秘密 |
 
-统计实现须根据 paired/分组选择合适检验、固定重复采样与多重比较策略后才执行，
-当前仓库不计算显著性、不分配在线流量、不执行发布。
+select/exports 对 model/models/runtime/context/telemetry/sandbox/eval 使用布尔选择，
+对具名组件使用现有列表。选择不自动补回未选依赖；缺少模型等引用时报错，防止
+导入隐藏能力。导出目标无法承载新契约时拒绝，不能悄悄丢字段。Agent exports 到
+制品生成及发布仍未实现，必须消费这些依赖/资源/权限信息后再生成可移植包。
 
-### 5.10 插件复用、校验与执行准入
+### 6.3 执行准入与设计依据
 
-新增能力可以放在 plugin.yaml 顶层，或 plugin.json 的
-`extensions["dev.agent-spec"].contributes` 中。model/models/runtime/context/telemetry/
-identity/sandbox/eval 是可复用整块；select/exports 对这些块使用布尔值，hooks
-列表选择现有事件名。模型池与模型是两个块，有引用时须一起选择。
-插件间同块冲突必须显式 override；@self 仍最后覆盖。过滤器列表合并，filter_policy/
-policy 等单例块冲突同样要求 override。选择操作始终保留包的 guardrails 和 identity，
-不能通过遗漏或 false 去除；作者明确覆盖包级配置也不能放宽平台强制约束。
+目录解析不是提供者构造，不是代码加载，也不是权限审批。未实现的运行契约由
+--execution/run/build 明确报告；普通运行不要求离线评测后端。平台后续实现需先
+满足相应契约，再解除准入限制，不能把不支持的要求静默降级。
 
-所有新声明绑定参数后再次校验，编译进 AgentPlan，不被适配器默默抹掉。
-strict 验证包括预算/引用/角色/指标/变体/包内路径，拒绝 NaN/Infinity 与非 JSON
-配置值。registry 中的实例、能力、签名与外部权限仍须在平台接入时验证。
-现有目标插件格式导出器不具备完整投影时拒绝导出，不丢弃新块；Agent exports
-到可分发制品的生成器仍待实现。后端接口与执行服务不在本次实现范围。
+边界设计参考了 [OpenTelemetry Collector 的集中采集/导出配置](https://opentelemetry.io/docs/collector/configuration/)、
+[Kubernetes 区分工作负载身份与权限授权](https://kubernetes.io/docs/concepts/security/service-accounts/)，
+以及 [JSON Schema 的模块化引用机制](https://json-schema.org/understanding-json-schema/structuring)。
+这些是职责划分的参考；本规范是面向 Agent 平台的设计判断，不宣称兼容上述产品的
+全部协议，也不把它们的配置结构复制为新的 Agent 插槽。

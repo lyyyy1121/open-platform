@@ -218,7 +218,7 @@ class PlatformContractTests(unittest.TestCase):
             },
             "compression": {
                 "strategy": "summary",
-                "compressor": {"compressor_id": "summary", "methods": ["summary"]},
+                "compressor": {"ref": "summary"},
                 "protected_spans": ["system", "tool_call_and_result"],
             },
         }
@@ -248,10 +248,9 @@ class PlatformContractTests(unittest.TestCase):
                 {
                     "compression": {
                         "strategy": "summary",
-                        "compressor": {"compressor_id": "x", "methods": ["truncate"]},
                     }
                 },
-                "E_COMPRESSOR_METHOD",
+                "E_COMPRESSOR_REQUIRED",
             ),
         ):
             with self.subTest(edit=edit):
@@ -285,8 +284,7 @@ class PlatformContractTests(unittest.TestCase):
                 "sources": [
                     {
                         "name": "remote",
-                        "index": "kb",
-                        "endpoint": "builtin",
+                        "retriever": {"ref": "kb-retriever"},
                         "timeout": "2s",
                     }
                 ],
@@ -298,7 +296,7 @@ class PlatformContractTests(unittest.TestCase):
         trajectory = {"sink": "file", "record": ["metrics"]}
         plan = self.valid(
             telemetry={
-                "trace": {"sample_ratio": 0.1, "retention": "7d"},
+                "trace": {"sample_ratio": 0.1},
                 "trajectory": trajectory,
                 "metrics": {
                     "latency_buckets": [50, 100, 500],
@@ -322,37 +320,25 @@ class PlatformContractTests(unittest.TestCase):
             telemetry={"trace": {"format": "ATIF"}}
         )  # ATIF belongs to trajectory
 
-    def test_audit_cannot_remove_platform_events(self):
-        from agentspec.platform_contracts import AUDIT_EVENTS
+    def test_audit_is_additive_and_platform_owned(self):
+        self.valid(telemetry={"audit": {"additional_events": ["export"]}})
+        for settings in (
+            {"events": []},
+            {"backend": "builtin"},
+            {"retention": "1s"},
+            {"enabled": False},
+        ):
+            self.invalid(telemetry={"audit": settings})
 
-        self.valid(
-            telemetry={
-                "audit": {
-                    "backend": "builtin",
-                    "events": sorted(AUDIT_EVENTS),
-                    "retention": "180d",
-                }
-            }
-        )
-        self.valid(telemetry={"audit": {"backend": "builtin"}})
-        self.invalid(
-            "E_AUDIT_FLOOR",
-            telemetry={"audit": {"backend": "builtin", "events": ["secret_read"]}},
-        )
-        self.invalid(telemetry={"audit": {"retention": "180d"}})
-
-    def test_memory_management_is_distinct_from_agent_writes(self):
+    def test_memory_management_is_platform_owned(self):
         plan = self.valid(
-            memory={
-                "provider": "builtin",
-                "store": "users",
-                "write_policy": "readonly",
-                "management": {"allow": ["update", "list"]},
-            }
+            memory={"provider": "builtin", "store": "users", "write_policy": "readonly"}
         )
         self.assertEqual(plan.memory["store"], "users")
         self.assertIn("memory.store", "\n".join(execution_issues(plan)))
-        self.invalid(memory={"provider": "builtin", "management": {"allow": ["run"]}})
+        self.invalid(
+            memory={"provider": "builtin", "management": {"allow": ["update", "list"]}}
+        )
 
     def test_memory_entry_contract(self):
         raw, reg = load_schema_registry()
@@ -381,10 +367,10 @@ class PlatformContractTests(unittest.TestCase):
     def test_sandbox_resources_network_files_and_credentials(self):
         (self.root / "asset.txt").write_text("example", encoding="utf-8")
         sandbox = {
-            "provider": {"type": "platform-hosted"},
+            "provider": {"ref": "platform-hosted"},
             "template": "python",
             "requirements": {"size": "2c8g", "gpu": False},
-            "limits": {"max_duration_per_run": "4h", "max_commands_per_day": 100},
+            "limits": {"max_cpu_seconds": 600, "max_commands": 100},
             "exposed_ports": [8080],
             "files": [{"source": "asset.txt", "target": "/work/asset.txt"}],
             "network": {"allowlist": ["GET example.com/**"]},
@@ -422,22 +408,33 @@ class PlatformContractTests(unittest.TestCase):
             }
         )
 
-    def test_filters_buffer_blocking_output_and_policy_packages(self):
+    def test_filters_buffer_output_and_reference_policy_artifacts(self):
         (self.root / "rules/tests").mkdir(parents=True)
+        (self.root / "rules/rules.yaml").write_text("rules: []\n", encoding="utf-8")
+        manifest = {
+            "spec_version": "0.1",
+            "kind": "policy-package",
+            "name": "rules",
+            "version": "1.0.0",
+            "rules": "rules.yaml",
+            "tests": "tests",
+        }
+        (self.root / "rules/policy.yaml").write_text(
+            yaml.safe_dump(manifest), encoding="utf-8"
+        )
         guards = {
-            "filters": [{"filter_id": "pii", "stage_scope": "output"}],
+            "filters": [{"ref": "pii", "stage_scope": "output"}],
             "filter_policy": {
-                "categories": {"pii": {"action": "redact", "threshold": 0.7}},
+                "categories": {"pii": {"action": "redact"}},
                 "critical_categories": ["pii"],
                 "streaming": {"stream_first": False},
             },
-            "policy": {
-                "package": {"version": "1", "rules": "rules", "tests": "rules/tests"},
-                "publish": {"require_tests_pass": True},
-            },
+            "policy": {"ref": "./rules/policy.yaml", "version": "1.0.0"},
         }
         plan = self.valid(guardrails=guards)
-        self.assertEqual(plan.guardrail_extensions["filters"][0]["filter_id"], "pii")
+        self.assertTrue(
+            any(r["status"] == "local_draft" for r in plan.reference_requirements)
+        )
         bad = copy.deepcopy(guards)
         bad["filter_policy"]["streaming"]["stream_first"] = True
         self.invalid("E_FILTER_STREAMING", guardrails=bad)
@@ -445,43 +442,32 @@ class PlatformContractTests(unittest.TestCase):
         bad["filter_policy"]["critical_categories"] = ["missing"]
         self.invalid("E_FILTER_CATEGORY", guardrails=bad)
         bad = copy.deepcopy(guards)
-        bad["policy"]["publish"]["require_tests_pass"] = False
+        bad["policy"]["publish"] = {"require_tests_pass": False}
         self.invalid(guardrails=bad)
-        bad = copy.deepcopy(guards)
-        bad["policy"]["package"]["signature"] = "sha256:not-a-signature"
-        self.invalid(guardrails=bad)
-
-    def test_identity_roles_bindings_and_explicit_decisions(self):
-        permissions = {
-            "roles": [{"name": "reader"}],
-            "bindings": [
-                {"principal": {"type": "group", "id": "team"}, "roles": ["reader"]}
-            ],
-            "statements": [
-                {
-                    "sid": "read",
-                    "effect": "allow",
-                    "principal": {"type": "role", "id": "reader"},
-                    "actions": ["read"],
-                    "resource": {"type": "trajectory", "id": "*"},
-                }
-            ],
-        }
-        self.valid(identity={"permissions": permissions})
-        bad = copy.deepcopy(permissions)
-        bad["roles"] = []
-        self.invalid("E_ROLE_REFERENCE", identity={"permissions": bad})
-        bad = copy.deepcopy(permissions)
-        bad["statements"] *= 2
-        self.invalid("E_DUPLICATE_DECLARATION", identity={"permissions": bad})
-        self.invalid(
-            "E_ROLE_REDEFINITION",
-            identity={"permissions": {"roles": [{"name": "auditor"}]}},
+        manifest["signature"] = "sha256:not-a-signature"
+        (self.root / "rules/policy.yaml").write_text(
+            yaml.safe_dump(manifest), encoding="utf-8"
         )
+        self.invalid(guardrails=guards)
+
+    def test_identity_requests_do_not_grant_permissions_or_configure_iam(self):
+        permission = {
+            "actions": ["read"],
+            "resource": {"type": "knowledge", "id": "papers"},
+        }
+        plan = self.valid(
+            identity={"profile": "worker", "permissions": {"require": [permission]}}
+        )
+        self.assertEqual(plan.permission_requirements, (permission,))
+        for settings in (
+            {"roles": [{"name": "admin"}]},
+            {"backend": {"type": "platform-engine"}},
+            {"statements": []},
+            {"bindings": []},
+        ):
+            self.invalid(identity={"permissions": settings})
         self.invalid(
-            identity={
-                "permissions": {"backend": {"type": "iam-delegate", "params": {}}}
-            }
+            identity={"permissions": {"require": [{**permission, "effect": "allow"}]}}
         )
 
     def test_eval_new_contract_preserves_quality_cost_and_efficiency_gates(self):
@@ -575,7 +561,6 @@ class PlatformContractTests(unittest.TestCase):
             "config_schema": {"budget": {"type": "integer", "required": True}},
             "context": {"assembly": {"budget": "${config.budget}"}},
             "runtime": {"max_duration": "2m"},
-            "identity": {"permissions": {"roles": [{"name": "viewer"}]}},
             "hooks": {
                 "events": {
                     "Stop": [{"hooks": [{"type": "command", "command": "echo done"}]}]
@@ -595,9 +580,8 @@ class PlatformContractTests(unittest.TestCase):
         )
         self.assertEqual(plan.context["assembly"]["budget"], 1000)
         self.assertEqual(plan.runtime, {})
-        self.assertTrue(plan.identity)
         self.assertIn("Stop", plan.hooks_events)
-        self.assertTrue(plan.exports["identity"])
+        self.assertNotIn("identity", plan.exports)
         with self.assertRaisesRegex(ValueError, "refusing to drop"):
             export_plugin_for_target(folder, "codex", self.root / "out")
 
@@ -623,7 +607,7 @@ class PlatformContractTests(unittest.TestCase):
             runtime={"max_turns": 3},
             context={"assembly": {"budget": 2000}},
             telemetry={"logs": {"level": "warn"}},
-            identity={"permissions": {"roles": [{"name": "viewer"}]}},
+            identity={"profile": "viewer"},
             eval=evaluation(),
         )
         messages = "\n".join(execution_issues(plan))
@@ -694,19 +678,17 @@ class PlatformContractTests(unittest.TestCase):
         ev["experiments"]["assignment"]["assignment_file"] = "../outside.jsonl"
         self.invalid("E_PATH_ESCAPE", eval=ev)
 
-    def test_eval_and_memory_management_do_not_block_normal_agent_run(self):
+    def test_eval_attachment_does_not_block_normal_agent_run(self):
         plan = self.valid(
             eval=evaluation(),
             memory={
                 "provider": "builtin",
                 "mount": "agentic",
                 "write_policy": "readonly",
-                "management": {"allow": ["list"]},
             },
         )
         self.assertEqual(execution_issues(plan), [])
         self.assertEqual(plan.eval_spec, evaluation())
-        self.assertEqual(plan.memory["management"]["allow"], ["list"])
 
     def test_catalog_capacity_and_route_compatibility(self):
         metadata = {
@@ -803,11 +785,7 @@ class PlatformContractTests(unittest.TestCase):
         for name, fields in (
             (
                 "filters",
-                {
-                    "guardrails": {
-                        "filters": [{"filter_id": "pii", "stage_scope": "output"}]
-                    }
-                },
+                {"guardrails": {"filters": [{"ref": "pii", "stage_scope": "output"}]}},
             ),
             ("memory", {"memory": {"provider": "builtin", "store": "named"}}),
         ):

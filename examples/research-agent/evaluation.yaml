@@ -1,0 +1,73 @@
+# Optional offline evaluation attachment, not an ordinary run dependency.
+backend:
+  ref: offline-evaluator
+  version: 1.0.0
+definition_id: research-quality
+definition_version: 1.0.0
+auto_run: manual
+benchmark:
+  id: research-cases
+  version: 1.0.0
+  task_type: tool_call
+metrics:
+- metric_id: groundedness
+  direction: higher
+  aggregation: mean
+  scorer:
+    ref: llm_judge
+    version: 1.0.0
+  weight: 1
+- metric_id: tool_use
+  direction: higher
+  aggregation: ratio
+  scorer:
+    ref: trajectory_match
+    version: 1.0.0
+  weight: 1
+correctness:
+  method: llm_judge
+  pass_rule: weighted
+  judge:
+    model: judge
+    rubric: Claims must be supported by cited sources.
+    seed: 42
+robustness:
+  repeats: 3
+  perturbations:
+  - tool_failure
+  variance_threshold: 0.05
+efficiency:
+  p95: 8s
+  token_limit: 10000
+scorer:
+  timeout: 30s
+gates:
+  min_pass_rate: 0.9
+  max_cost_usd: 1.5
+isolation: cow_sandbox
+matrix:
+  harnesses:
+  - claude-code
+  - pi
+experiments:
+  variants:
+  - name: concise
+    config:
+      instructions: Research carefully and give a concise cited answer.
+  - name: detailed
+    config:
+      instructions: Research carefully and give a detailed cited answer.
+  assignment:
+    mode: paired
+    seed: 42
+  sample_size: 200
+  metrics:
+  - groundedness
+  - tool_use
+  significance:
+    method: bootstrap
+    alpha: 0.05
+  guardrails:
+  - metric: tool_use
+    min: 0.95
+  decision_rule: manual

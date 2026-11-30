@@ -23,7 +23,6 @@ AUDIT_EVENTS = {
     "bypass",
     "audit_query",
 }
-BUILTIN_ROLES = {"approver", "auditor", "bypass-role", "agent-dev"}
 
 
 def seconds(value: str) -> float:
@@ -418,15 +417,14 @@ def validate_platform(
                 "context.compression.protected_spans",
                 "system instructions and tool-call/result pairs must remain protected",
             )
+        strategy = compression.get("strategy", "truncate")
         if (
-            compression.get("strategy")
-            and compression.get("compressor", {}).get("methods")
-            and compression["strategy"] not in compression["compressor"]["methods"]
-        ):
+            strategy != "truncate" or assembly.get("on_overflow") == "compress"
+        ) and not compression.get("compressor"):
             error(
-                "E_COMPRESSOR_METHOD",
+                "E_COMPRESSOR_REQUIRED",
                 "context.compression",
-                "selected strategy is not declared by the compressor",
+                "declare a compressor implementation for nontrivial/overflow compression",
             )
         if assembly.get("on_entry") and not compression.get("entry_compaction"):
             error(
@@ -454,13 +452,6 @@ def validate_platform(
                 "legacy trajectory and telemetry.trajectory conflict",
             )
         telemetry.setdefault("trajectory", copy.deepcopy(spec["trajectory"]))
-    audit = telemetry.get("audit", {})
-    if "events" in audit and not AUDIT_EVENTS.issubset(audit["events"]):
-        error(
-            "E_AUDIT_FLOOR",
-            "telemetry.audit.events",
-            "mandatory platform audit events cannot be removed",
-        )
     buckets = telemetry.get("metrics", {}).get("latency_buckets", [])
     if buckets != sorted(buckets):
         error(
@@ -525,7 +516,13 @@ def validate_platform(
             )
 
     filters = guards.get("filters", [])
-    unique([(f["filter_id"], f["stage_scope"]) for f in filters], "guardrails.filters")
+    unique(
+        [
+            ("name", f["name"]) if "name" in f else ("ref", f["ref"], f["stage_scope"])
+            for f in filters
+        ],
+        "guardrails.filters",
+    )
     policy = guards.get("filter_policy", {})
     if policy and not filters:
         error(
@@ -550,59 +547,6 @@ def validate_platform(
             "guardrails.filter_policy.streaming",
             "blocking/redaction requires buffered output, not stream_first",
         )
-    package = guards.get("policy", {}).get("package", {})
-    for key in ("rules", "tests"):
-        if key in package:
-            package_root = roots.get("guardrails.policy", root)
-            if package_root is None:
-                error(
-                    "E_POLICY_PACKAGE_PATH",
-                    "guardrails.policy.package",
-                    "relative policy package requires an owning root",
-                )
-            else:
-                path = resolve_contained_path(
-                    package_root,
-                    package[key],
-                    prefix + "guardrails.policy.package." + key,
-                    report,
-                )
-                if path is not None and not path.is_dir():
-                    error(
-                        "E_POLICY_PACKAGE_PATH",
-                        "guardrails.policy.package." + key,
-                        "rules/tests directory does not exist",
-                    )
-
-    permissions = spec.get("identity", {}).get("permissions", {})
-    roles = [r["name"] for r in permissions.get("roles", [])]
-    unique(roles, "identity.permissions.roles")
-    if set(roles) & BUILTIN_ROLES:
-        error(
-            "E_ROLE_REDEFINITION",
-            "identity.permissions.roles",
-            "built-in roles cannot be redefined",
-        )
-    known_roles = set(roles) | BUILTIN_ROLES
-    for binding in permissions.get("bindings", []):
-        if not set(binding["roles"]).issubset(known_roles):
-            error(
-                "E_ROLE_REFERENCE",
-                "identity.permissions.bindings",
-                "binding refers to an undeclared role",
-            )
-    statements = permissions.get("statements", [])
-    unique([s["sid"] for s in statements], "identity.permissions.statements")
-    for statement in statements:
-        if (
-            statement["principal"]["type"] == "role"
-            and statement["principal"]["id"] not in known_roles
-        ):
-            error(
-                "E_ROLE_REFERENCE",
-                "identity.permissions.statements",
-                "statement refers to an undeclared role",
-            )
     return telemetry
 
 

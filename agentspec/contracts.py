@@ -217,7 +217,7 @@ def select_plugin(
         ),
         memory=copy.deepcopy(package.memory) if selection.get("memory") else None,
         rag=copy.deepcopy(package.rag) if selection.get("rag") else None,
-        platform_facets={k: copy.deepcopy(v) for k, v in package.platform_facets.items() if selection.get(k) or k == "identity"},
+        platform_facets={k: copy.deepcopy(v) for k, v in package.platform_facets.items() if selection.get(k)},
         # Guardrails and compatibility/dependency requirements remain mandatory.
         vendor_overlays={},
     )

@@ -1,0 +1,272 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "components": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentDescriptor"
+      }
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/BindingDescriptor"
+      }
+    }
+  },
+  "required": [
+    "components",
+    "bindings"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/capability.schema.json",
+  "title": "Trusted catalog snapshot metadata; not Agent-authored grants or runtime services",
+  "$defs": {
+    "ComponentRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Version"
+        },
+        "config": {
+          "type": "object"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "ref"
+      ]
+    },
+    "BindingRef": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ref": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "ref"
+          ]
+        }
+      ]
+    },
+    "PermissionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "resource": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      },
+      "required": [
+        "actions",
+        "resource"
+      ]
+    },
+    "Dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Version"
+        },
+        "config": {
+          "type": "object"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "kind": {
+          "enum": [
+            "memory",
+            "rag",
+            "retriever",
+            "compressor",
+            "filter",
+            "policy",
+            "sandbox",
+            "scorer",
+            "evaluator",
+            "reranker"
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "kind"
+      ]
+    },
+    "ComponentDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "memory",
+            "rag",
+            "retriever",
+            "compressor",
+            "filter",
+            "policy",
+            "sandbox",
+            "scorer",
+            "evaluator",
+            "reranker"
+          ]
+        },
+        "version": {
+          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Version"
+        },
+        "contract": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config_schema": {
+          "type": "object"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Dependency"
+          },
+          "uniqueItems": true
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "enum": [
+                  "memory_store",
+                  "sandbox_template",
+                  "telemetry_profile",
+                  "identity_profile",
+                  "credential",
+                  "benchmark"
+                ]
+              }
+            },
+            "required": [
+              "ref",
+              "kind"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/PermissionRequest"
+          },
+          "uniqueItems": true
+        },
+        "integrity": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "contract",
+        "config_schema"
+      ]
+    },
+    "BindingDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "memory_store",
+            "sandbox_template",
+            "telemetry_profile",
+            "identity_profile",
+            "credential",
+            "benchmark"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "revision"
+      ]
+    },
+    "Version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$"
+    }
+  }
+}

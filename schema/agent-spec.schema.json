@@ -248,7 +248,7 @@
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/FilterPolicy"
         },
         "policy": {
-          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/PolicyPackage"
+          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
         }
       }
     },
@@ -411,11 +411,10 @@
           }
         },
         "provider": {
-          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/SandboxProvider"
+          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
         },
         "template": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/BindingRef"
         },
         "requirements": {
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/SandboxRequirements"
@@ -495,15 +494,27 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "model": {"type": "boolean"},
-        "models": {"type": "boolean"},
-        "runtime": {"type": "boolean"},
-        "context": {"type": "boolean"},
-        "telemetry": {"type": "boolean"},
-        "identity": {"const": true},
-        "sandbox": {"type": "boolean"},
-        "eval": {"type": "boolean"},
-
+        "model": {
+          "type": "boolean"
+        },
+        "models": {
+          "type": "boolean"
+        },
+        "runtime": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": "boolean"
+        },
+        "telemetry": {
+          "type": "boolean"
+        },
+        "sandbox": {
+          "type": "boolean"
+        },
+        "eval": {
+          "type": "boolean"
+        },
         "skills": {
           "type": "array",
           "items": {
@@ -805,8 +816,15 @@
       ],
       "properties": {
         "provider": {
-          "type": "string",
-          "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$"
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$"
+            },
+            {
+              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+            }
+          ]
         },
         "mount": {
           "enum": [
@@ -848,11 +866,7 @@
           "additionalProperties": true
         },
         "store": {
-          "type": "string",
-          "minLength": 1
-        },
-        "management": {
-          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/MemoryManagement"
+          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/BindingRef"
         }
       }
     },
@@ -860,28 +874,79 @@
     "RagSpec": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["provider", "sources"],
+      "required": [
+        "provider",
+        "sources"
+      ],
       "properties": {
-        "provider": { "type": "string", "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$" },
-        "mount": { "enum": ["agentic", "passive", "hybrid"], "default": "agentic" },
+        "provider": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$"
+            },
+            {
+              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+            }
+          ]
+        },
+        "mount": {
+          "enum": [
+            "agentic",
+            "passive",
+            "hybrid"
+          ],
+          "default": "agentic"
+        },
         "sources": {
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "index"],
+            "required": [
+              "name",
+              "index"
+            ],
             "properties": {
-              "name": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
-              "index": { "type": "string", "minLength": 1 },
-              "description": { "type": "string" }
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]+$"
+              },
+              "index": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string"
+              }
             }
           }
         },
-        "top_k": { "type": "integer", "minimum": 1, "default": 8 },
-        "reranker": { "type": "string" },
-        "acl_passthrough": { "type": "boolean", "default": true },
-        "config": { "type": "object", "additionalProperties": true }
+        "top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 8
+        },
+        "reranker": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+            }
+          ]
+        },
+        "acl_passthrough": {
+          "type": "boolean",
+          "default": true
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": true
+        }
       }
     },
 
@@ -1022,8 +1087,15 @@
           }
         },
         "backend": {
-          "type": "string",
-          "minLength": 1
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+            }
+          ]
         },
         "definition_id": {
           "type": "string",
