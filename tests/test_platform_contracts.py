@@ -210,15 +210,15 @@ class PlatformContractTests(unittest.TestCase):
 
     def test_context_sources_budget_and_compressor(self):
         context = {
-            "sources": [{"name": "mem", "ref": "memory"}],
+            "sources": [{"name": "memory"}],
             "assembly": {
                 "budget": 6000,
                 "reserve_for_conversation": 1000,
-                "quotas": {"mem": 5000},
+                "quotas": {"memory": 5000},
             },
             "compression": {
                 "strategy": "summary",
-                "compressor": {"ref": "summary"},
+                "compressor": {"compressor_id": "summary"},
                 "protected_spans": ["system", "tool_call_and_result"],
             },
         }
@@ -233,14 +233,14 @@ class PlatformContractTests(unittest.TestCase):
         }
         self.valid(**fields)
         for edit, code in (
-            ({"sources": [{"name": "mem", "ref": "rag.absent"}]}, "E_CONTEXT_SOURCE"),
+            ({"sources": [{"name": "rag.absent"}]}, "E_CONTEXT_SOURCE"),
             ({"assembly": {"budget": 9500}}, "E_CONTEXT_BUDGET"),
             (
                 {"assembly": {"budget": 6000, "quotas": {"missing": "20%"}}},
                 "E_CONTEXT_QUOTA_SOURCE",
             ),
             (
-                {"assembly": {"budget": 6000, "quotas": {"mem": "101%"}}},
+                {"assembly": {"budget": 6000, "quotas": {"memory": "101%"}}},
                 "E_SCHEMA_INVALID",
             ),
             ({"compression": {"protected_spans": ["error"]}}, "E_CONTEXT_PROTECTION"),
@@ -265,31 +265,36 @@ class PlatformContractTests(unittest.TestCase):
                 **fields,
                 "context": {
                     **context,
-                    "assembly": {"budget": 2000, "quotas": {"mem": 2000}},
+                    "assembly": {"budget": 2000, "quotas": {"memory": 2000}},
                 },
             }
         )
 
     def test_context_mixed_budget_requires_capacity(self):
+        # Pure truncation needs no separately selected third-party implementation.
+        self.valid(
+            context={
+                "assembly": {"budget": 1000, "on_overflow": "compress"},
+                "compression": {"strategy": "truncate"},
+            }
+        )
         self.invalid(
             "E_CONTEXT_CAPACITY",
             memory={"provider": "builtin"},
             context={
-                "sources": [{"name": "mem", "ref": "memory"}],
-                "assembly": {"budget": "80%", "quotas": {"mem": 1000}},
+                "sources": [{"name": "memory"}],
+                "assembly": {"budget": "80%", "quotas": {"memory": 1000}},
             },
         )
         self.valid(
+            rag={
+                "provider": "custom:kb-retriever",
+                "sources": [{"name": "remote", "index": "kb://remote"}],
+            },
             context={
-                "sources": [
-                    {
-                        "name": "remote",
-                        "retriever": {"ref": "kb-retriever"},
-                        "timeout": "2s",
-                    }
-                ],
-                "assembly": {"budget": "80%", "quotas": {"remote": "100%"}},
-            }
+                "sources": [{"name": "rag.remote", "timeout": "2s"}],
+                "assembly": {"budget": "80%", "quotas": {"rag.remote": "100%"}},
+            },
         )
 
     def test_telemetry_and_trajectory_have_unambiguous_ownership(self):
@@ -367,7 +372,7 @@ class PlatformContractTests(unittest.TestCase):
     def test_sandbox_resources_network_files_and_credentials(self):
         (self.root / "asset.txt").write_text("example", encoding="utf-8")
         sandbox = {
-            "provider": {"ref": "platform-hosted"},
+            "provider": {"type": "platform-hosted"},
             "template": "python",
             "requirements": {"size": "2c8g", "gpu": False},
             "limits": {"max_cpu_seconds": 600, "max_commands": 100},
@@ -423,18 +428,16 @@ class PlatformContractTests(unittest.TestCase):
             yaml.safe_dump(manifest), encoding="utf-8"
         )
         guards = {
-            "filters": [{"ref": "pii", "stage_scope": "output"}],
+            "filters": [{"filter_id": "pii", "stage_scope": "output"}],
             "filter_policy": {
                 "categories": {"pii": {"action": "redact"}},
                 "critical_categories": ["pii"],
                 "streaming": {"stream_first": False},
             },
-            "policy": {"ref": "./rules/policy.yaml", "version": "1.0.0"},
+            "policy": {"package": "./rules/policy.yaml", "version": "1.0.0"},
         }
         plan = self.valid(guardrails=guards)
-        self.assertTrue(
-            any(r["status"] == "local_draft" for r in plan.reference_requirements)
-        )
+        self.assertEqual(plan.guardrail_extensions["policy"], guards["policy"])
         bad = copy.deepcopy(guards)
         bad["filter_policy"]["streaming"]["stream_first"] = True
         self.invalid("E_FILTER_STREAMING", guardrails=bad)
@@ -458,7 +461,7 @@ class PlatformContractTests(unittest.TestCase):
         plan = self.valid(
             identity={"profile": "worker", "permissions": {"require": [permission]}}
         )
-        self.assertEqual(plan.permission_requirements, (permission,))
+        self.assertEqual(plan.identity["permissions"]["require"], [permission])
         for settings in (
             {"roles": [{"name": "admin"}]},
             {"backend": {"type": "platform-engine"}},
@@ -785,7 +788,11 @@ class PlatformContractTests(unittest.TestCase):
         for name, fields in (
             (
                 "filters",
-                {"guardrails": {"filters": [{"ref": "pii", "stage_scope": "output"}]}},
+                {
+                    "guardrails": {
+                        "filters": [{"filter_id": "pii", "stage_scope": "output"}]
+                    }
+                },
             ),
             ("memory", {"memory": {"provider": "builtin", "store": "named"}}),
         ):

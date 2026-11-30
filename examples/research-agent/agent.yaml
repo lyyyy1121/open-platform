@@ -1,4 +1,4 @@
-# Portable Agent blueprint; references are resolved by the platform, not self-authorized.
+# Agent capability declarations; platform services must separately support them.
 spec_version: '0.1'
 name: research-agent
 description: Researches a topic across the web, internal corpus, and arxiv, then synthesizes
@@ -120,9 +120,7 @@ agents:
 
     '
 memory:
-  provider:
-    ref: mem0
-    version: 1.0.0
+  provider: mem0
   mount: hybrid
   scopes:
   - per_session
@@ -131,9 +129,7 @@ memory:
   top_k: 5
   store: research-user-memory
 rag:
-  provider:
-    ref: hybrid
-    version: 1.0.0
+  provider: hybrid
   mount: agentic
   sources:
   - name: internal-papers
@@ -176,11 +172,9 @@ guardrails:
     - integrity
   filters:
   - stage_scope: input
-    ref: prompt-guard
-    version: 1.0.0
+    filter_id: prompt-guard
   - stage_scope: output
-    ref: pii-filter
-    version: 1.0.0
+    filter_id: pii-filter
   filter_policy:
     categories:
       pii:
@@ -196,8 +190,8 @@ guardrails:
       chunk_size: 200
       context_size: 50
   policy:
-    ref: ./rules/policy.yaml
     version: 1.0.0
+    package: ./rules/policy.yaml
 sandbox:
   type: linux_bwrap
   write_paths:
@@ -207,8 +201,7 @@ sandbox:
     - GET export.arxiv.org/**
     - POST api.anthropic.com/**
   provider:
-    ref: platform-sandbox
-    version: 1.0.0
+    type: platform-hosted
   template: python-3.12-research
   requirements:
     size: 2c8g
@@ -246,12 +239,10 @@ runtime:
     currency: USD
 context:
   sources:
-  - name: user-memory
-    ref: memory
+  - name: memory
     top_k: 5
     timeout: 2s
-  - name: papers
-    ref: rag.internal-papers
+  - name: rag.internal-papers
     top_k: 8
     priority: 10
     timeout: 2s
@@ -260,8 +251,8 @@ context:
     budget: 80%
     reserve_for_conversation: 25%
     quotas:
-      user-memory: 20%
-      papers: 80%
+      memory: 20%
+      rag.internal-papers: 80%
     history:
       max_turns: 20
       summarize_beyond: summarize
@@ -282,12 +273,9 @@ context:
       - citation
       timeout: 500ms
       on_failure: passthrough
-      processor:
-        ref: tool-result-trimmer
-        version: 1.0.0
+      backend: tool-result-trimmer
     compressor:
-      ref: summary-example
-      version: 1.0.0
+      compressor_id: summary-example
     strategy: summary
     protected_spans:
     - system

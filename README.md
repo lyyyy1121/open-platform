@@ -11,7 +11,8 @@ Hook、上下文、观测审计、记忆库、沙箱、内容护栏、权限需�
 
 插件参数、`plugins[].select`、覆盖冲突和 Agent `exports` 也一并校验。
 新增能力块可放入插件并选择，护栏随包保留。运行身份由 Agent 创建者绑定，
-不随插件或 exports 传播；组件所需权限由可信目录收集，平台负责审批。
+不随插件或 exports 传播；Agent 声明权限需求，平台负责实际接入与授权。
+能力选择沿用 provider 等明确字段，组合沿用 Plugin，不增加通用 ref 包装或组件目录。
 参见 [组件选择示例](examples/plugin-selection/agent.yaml) 和
 [实现边界](CONTRACT_GAPS.md)。`exports` 目前仅声明和校验导出范围，不执行发布；
 `build-plugin` 仍使用插件目录，遇到目标格式不能承载的新平台能力时明确拒绝。
@@ -33,7 +34,6 @@ agent-spec/
 ├── schema/                          # Draft 2020-12 JSON Schemas (v0.1)
 │   ├── agent-spec.schema.json       # 顶层智能体配置规范
 │   ├── platform.schema.json         # 11 个方面的增量类型，复用同一编译器
-│   ├── capability.schema.json       # 实现引用、环境绑定与可信目录快照
 │   ├── policy-package.schema.json   # 规则包制品清单，发布流程由平台负责
 │   ├── plugin.schema.json           # 插件包清单规范 (兼容 Agent Plugins 1.1.0 + 参数声明 + 版本兼容约束)
 │   ├── skill.schema.json            # Agent Skills 技能与斜杠命令规范 (SKILL.md)
@@ -65,8 +65,6 @@ agent-spec/
 PYTHONPATH=. python3 -m agentspec validate --strict examples/code-guardian/agent.yaml
 PYTHONPATH=. python3 validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
 
-# 进一步用独立目录快照检查版本、参数、能力、资源和依赖（示例快照不是生产目录）
-PYTHONPATH=. python3 -m agentspec validate --strict examples/research-agent/agent.yaml --catalog examples/research-agent/catalog.example.json
 
 # 2. 检查本机已安装的 claude / codex / pi / dsh 版本，并核对是否满足插件版本要求
 PYTHONPATH=. python3 -m agentspec doctor examples/code-guardian/agent.yaml

@@ -1,7 +1,5 @@
 # Optional offline evaluation attachment, not an ordinary run dependency.
-backend:
-  ref: offline-evaluator
-  version: 1.0.0
+backend: offline-evaluator
 definition_id: research-quality
 definition_version: 1.0.0
 auto_run: manual
@@ -13,16 +11,12 @@ metrics:
 - metric_id: groundedness
   direction: higher
   aggregation: mean
-  scorer:
-    ref: llm_judge
-    version: 1.0.0
+  scorer: llm_judge
   weight: 1
 - metric_id: tool_use
   direction: higher
   aggregation: ratio
-  scorer:
-    ref: trajectory_match
-    version: 1.0.0
+  scorer: trajectory_match
   weight: 1
 correctness:
   method: llm_judge

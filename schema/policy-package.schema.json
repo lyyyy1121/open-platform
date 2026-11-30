@@ -13,7 +13,8 @@
       "minLength": 1
     },
     "version": {
-      "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Version"
+      "type": "string",
+      "minLength": 1
     },
     "rules": {
       "type": "string",
@@ -25,48 +26,6 @@
     },
     "config_schema": {
       "type": "object"
-    },
-    "dependencies": {
-      "type": "array",
-      "items": {
-        "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Dependency"
-      },
-      "uniqueItems": true
-    },
-    "resources": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "kind": {
-            "enum": [
-              "memory_store",
-              "sandbox_template",
-              "telemetry_profile",
-              "identity_profile",
-              "credential",
-              "benchmark"
-            ]
-          }
-        },
-        "required": [
-          "ref",
-          "kind"
-        ]
-      },
-      "uniqueItems": true
-    },
-    "permissions": {
-      "type": "array",
-      "items": {
-        "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/PermissionRequest"
-      },
-      "uniqueItems": true
     },
     "integrity": {
       "type": "string",

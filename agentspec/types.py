@@ -189,9 +189,6 @@ class AgentPlan:
     identity: dict[str, Any] = field(default_factory=dict)
     guardrail_extensions: dict[str, Any] = field(default_factory=dict)
     platform_origins: dict[str, str | None] = field(default_factory=dict)
-    reference_requirements: tuple[dict[str, Any], ...] = ()
-    permission_requirements: tuple[dict[str, Any], ...] = ()
-    evaluation_permission_requirements: tuple[dict[str, Any], ...] = ()
 
     @property
     def requires_runtime_bridge(self) -> bool:

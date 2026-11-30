@@ -29,10 +29,6 @@ def execution_issues(
         issues.append("telemetry: metrics/logs/traces/audit exporters are not implemented")
     if plan.memory and "store" in plan.memory:
         issues.append("memory.store: named store resolution is not implemented")
-    if plan.permission_requirements:
-        issues.append("permissions: requested access requires platform admission; catalog metadata does not grant access")
-    if any(r["phase"] == "run" and r["category"] == "component" for r in plan.reference_requirements):
-        issues.append("references: selected implementation versions and dependency activation require a platform resolver; metadata validation alone is not execution support")
     if plan.adapter_id in {
         "omnigent",
         "agents-sdk",

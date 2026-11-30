@@ -215,11 +215,8 @@
       "properties": {
         "name": {
           "type": "string",
-          "minLength": 1
-        },
-        "ref": {
-          "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "memory or rag.<source-name>; selects an existing configured source without declaring another retrieval backend."
         },
         "top_k": {
           "type": "integer",
@@ -230,35 +227,10 @@
         },
         "timeout": {
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
-        },
-        "retriever": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
         }
       },
       "required": [
         "name"
-      ],
-      "oneOf": [
-        {
-          "required": [
-            "ref"
-          ],
-          "not": {
-            "required": [
-              "retriever"
-            ]
-          }
-        },
-        {
-          "required": [
-            "retriever"
-          ],
-          "not": {
-            "required": [
-              "ref"
-            ]
-          }
-        }
       ]
     },
     "Context": {
@@ -427,16 +399,33 @@
                     "truncate"
                   ]
                 },
-                "processor": {
-                  "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+                "backend": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "config": {
+                  "type": "object"
                 }
               },
               "required": [
-                "processor"
+                "backend"
               ]
             },
             "compressor": {
-              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "compressor_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "config": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "compressor_id"
+              ]
             },
             "strategy": {
               "enum": [
@@ -639,7 +628,8 @@
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Audit"
         },
         "profile": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/BindingRef"
+          "type": "string",
+          "minLength": 1
         }
       },
       "minProperties": 1
@@ -775,23 +765,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "ref": {
+        "filter_id": {
           "type": "string",
           "minLength": 1
-        },
-        "version": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/Version"
-        },
-        "config": {
-          "type": "object"
-        },
-        "requires": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
         },
         "stage_scope": {
           "enum": [
@@ -801,12 +777,14 @@
         },
         "name": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_-]+$",
-          "description": "Optional instance name; distinct names may reuse the same implementation with different configuration."
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "config": {
+          "type": "object"
         }
       },
       "required": [
-        "ref",
+        "filter_id",
         "stage_scope"
       ]
     },
@@ -881,7 +859,7 @@
           }
         },
         "rule_pack": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/PolicySelection"
         }
       }
     },
@@ -916,7 +894,8 @@
       "additionalProperties": false,
       "properties": {
         "profile": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/BindingRef"
+          "type": "string",
+          "minLength": 1
         },
         "permissions": {
           "type": "object",
@@ -925,7 +904,7 @@
             "require": {
               "type": "array",
               "items": {
-                "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/PermissionRequest"
+                "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/PermissionRequest"
               },
               "uniqueItems": true
             }
@@ -963,15 +942,8 @@
           "type": "boolean"
         },
         "scorer": {
-          "oneOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "weight": {
           "type": "number",
@@ -1326,6 +1298,63 @@
       },
       "required": [
         "name"
+      ]
+    },
+    "PermissionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "resource": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      },
+      "required": [
+        "actions",
+        "resource"
+      ]
+    },
+    "PolicySelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "package"
       ]
     }
   }

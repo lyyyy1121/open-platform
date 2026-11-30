@@ -220,7 +220,7 @@ Agent YAML 描述行为、能力需求与逻辑资源引用。部署连接、人
 |---|---|
 | 模型参数/路由 | model.modelParams/routing，复用 models |
 | 运行时/Hook | runtime 全运行预算；hooks/plugins 现有事件与分发 |
-| 上下文 | context 组装结果，引用 memory/rag 或注册的 retriever |
+| 上下文 | context 组装已配置的 memory/rag 结果；检索实现仍由 rag.provider 选择 |
 | 观测 | telemetry 观测需求、配置 profile 引用、附加审计事件 |
 | 记忆 | memory.provider/store、Agent 读写策略；开发者管理授权在平台 |
 | 沙箱 | sandbox 的提供者/模板引用、运行资源请求与局部限制 |
@@ -229,8 +229,8 @@ Agent YAML 描述行为、能力需求与逻辑资源引用。部署连接、人
 | 评测/实验 | eval 可选附件，实验和运行权限分开，不自动发布 |
 
 时长为正数字符串，如 500ms/5s/2m/4h/30d，百分比带 %，token 数为整数。
-组件实现使用第 6 节 ComponentRef，环境资源使用 BindingRef。引用不会触发下载、
-连接、秘密读取或代码加载。完整示例在 examples/research-agent，评测与规则包
+各能力保留自己的选择字段，参数和组合复用现有 Plugin 机制（第 6 节）。
+声明不会触发下载、连接、秘密读取或代码加载。完整示例在 examples/research-agent，评测与规则包
 分别位于 evaluation.yaml 和 rules/policy.yaml。
 
 ### 5.1 模型参数与模型路由
@@ -281,10 +281,12 @@ Hook 修改输入后须复核护栏；Hook 不得将拒绝或待审批改为放�
 
 ### 5.3 context：统一组装，不重复检索系统
 
-sources[] 必须有唯一 name，二选一：ref 指向 memory 或 rag.<来源名>；或 retriever
-为 ComponentRef。其余来源参数为 top_k（默认 5）、priority、timeout（默认 2s）。
-不在来源中再填 endpoint/headers/index；特殊检索输入由 retriever.config 的 Schema
-约束，连接和凭据通过平台资源绑定。启用 context 后不得再重复自动注入同一内容。
+sources[] 的 name 直接选择 memory 或 rag.<来源名>，不能重复；后者必须对应
+rag.sources 中已配置的 name。不再另设来源别名/ref 或第二套 retriever 配置。
+自定义检索仍通过已有 rag.provider/config/sources 接入，并可由 Plugin 分发。
+来源参数为 top_k（默认 5）、priority、timeout（默认 2s）。启用 context 后，所选
+来源的结果由 context 统一组装，memory/rag 不得再自动注入相同内容；agentic 工具
+调用仍遵守原 mount。max_sensitivity 过滤只缩小可见结果，不扩大来源权限。
 max_sensitivity 为 public/internal/confidential，默认 internal，不代替来源 ACL。
 
 | 字段 | 契约 |
@@ -296,9 +298,9 @@ max_sensitivity 为 public/internal/confidential，默认 internal，不代替�
 | dedupe | strategy: exact/semantic、threshold（默认 0.9）、scope: within_source/cross_source；默认 exact |
 | conflict.strategy | mark/newest/source_priority，默认 mark，不冒充事实裁决 |
 | on_overflow/on_entry | overflow: compress/drop/fail，默认 fail；entry 可显式 compress，并必须提供 entry_compaction |
-| compression.compressor | ComponentRef；非 truncate 策略或 on_overflow:compress 必须声明；不默认安装第三方压缩器 |
-| compression.strategy | truncate/summary/hybrid/algorithmic；目录须声明支持所选方法 |
-| entry_compaction | processor: ComponentRef 必填，须支持 tool_result；apply_to: [tool_result]、preserve: [error,citation]、timeout、on_failure: passthrough/truncate |
+| compression.compressor | {compressor_id,config?}；选择压缩实现，config 为其参数；非 truncate 策略必须声明，不默认安装第三方压缩器 |
+| compression.strategy | truncate/summary/hybrid/algorithmic；描述处理方式，不代替实现选择；平台接入时核对实现是否支持 |
+| entry_compaction | backend 选择工具结果预处理实现，config 可选；apply_to: [tool_result]、preserve: [error,citation]、timeout、on_failure: passthrough/truncate |
 | trim | actions: drop_oldest_history/drop_by_priority/head_tail_keep；head_tail 的 head/tail 是条目数 |
 | protected_spans | system/tool_call_and_result 必须保留，默认也保护 error/citation |
 | timeout/on_failure | 默认 5s/fail，可选 fallback_truncate/return_original/fail |
@@ -310,7 +312,7 @@ context 与 harness.compaction 不能同时管理历史。语义去重、压缩�
 
 ### 5.4 telemetry：需求与采集基础设施分离
 
-profile 为 BindingRef，平台决定它实际使用哪些 Collector、导出器和存储。
+profile 是观测配置的字符串标识，平台决定它实际使用哪些 Collector、导出器和存储。
 Agent 不配置 backend/endpoint/auth/protocol/batch/retry/overflow/semconv_version，
 也不能配置审计保留期限或关闭强制审计。选择逻辑 profile 本身仍需平台授权。
 
@@ -329,10 +331,11 @@ approval_decision/policy_publish/bypass/audit_query。不可变存储、失败�
 
 ### 5.5 memory：运行行为与管理授权分离
 
-保留 provider/mount/scopes/write_policy/top_k。provider 字符串兼容旧写法，也可用
-ComponentRef。新写法的参数只放 provider.config，不能与旧 memory.config 双写。
-store 为 BindingRef，省略沿用服务默认库。rag.provider 同理，rag.reranker 亦可使用
-ComponentRef；现有 RAG 来源和协议继续兼容。
+保留已有 provider/mount/scopes/write_policy/top_k/config。provider 继续是字符串，
+实现参数仍放 memory.config，不引入 provider.ref 或第二处 config。
+store 为记忆库字符串标识，省略沿用服务默认库；不是连接配置或授权。
+rag.provider/config/sources 和 reranker 字符串保持原有格式。不同提供者的参数由
+相应实现负责校验；当前 Schema 不声称已验证尚未接入的第三方实现。
 
 不在 memory 中声明开发者管理 CRUD 授权。write_policy 只约束 Agent，库管理员的
 权限由平台独立管理。共同 MemoryEntry 包含 id/content/type/scope/subject/source，
@@ -343,9 +346,9 @@ ComponentRef；现有 RAG 来源和协议继续兼容。
 
 | 字段 | 契约 |
 |---|---|
-| provider | ComponentRef；平台选择/批准对应执行实现，不在 Agent 中嵌接入端点或管理员凭据 |
-| template | BindingRef；与 container_image 二选一；显式 provider 必须有镜像来源 |
-| requirements | size/gpu/docker_in_docker/persistent_workspace；请求布尔能力为 true 时目录必须支持 |
+| provider | {type,params?}；type 为提供者标识，params 为实现参数；平台审核实际供给与授权 |
+| template | 模板字符串标识；与 container_image 二选一；显式 provider 必须有镜像来源 |
+| requirements | size/gpu/docker_in_docker/persistent_workspace；平台接入时核对提供者是否支持所请求能力 |
 | limits | max_commands、max_cpu_seconds、max_disk_bytes；单次 Agent run 的沙箱命令次数、累计 CPU 秒、工作区磁盘字节上限 |
 | exposed_ports | 1..65535 且不重复；只请求可路由端口，不自动公开到互联网 |
 | files | {source,target,read_only?}，默认只读；源相对所属 Agent/Plugin 根，目标为沙箱内绝对路径，禁止越界和重复目标 |
@@ -359,49 +362,56 @@ network 与旧 allow_network/egress_rules 互斥。总运行时长统一在 runt
 
 ### 5.7 guardrails：执行策略与制品发布分离
 
-filters[] 采用 ComponentRef 的 ref/version/config/requires，另有必填 stage_scope:
-input/output。可选 name 区分实例，使同一实现能以不同参数多次使用；存在 name 时
-以 name 为合并键，否则以 ref+stage 为键。跨包重复必须显式覆盖，单包内重复报错。目录必须
-支持相应阶段。filter_policy.categories 为类别到 {action,threshold?}，action 为
+filters[] 必填 filter_id 和 stage_scope（input/output），可选 config 和 name。
+filter_id 选择实现；name 标识实例，同一实现可以带不同参数使用多次。存在 name 时
+以 name 为合并键，否则以 filter_id+stage_scope 为键。跨包重复必须显式 override，
+单包内重复报错。平台接入时核对过滤器是否支持所请求阶段。
+
+filter_policy.categories 为类别到 {action,threshold?}，action 为
 redact/block/warn/allow；threshold 在 0..1。策略需要过滤器，critical_categories
-必须已声明，关键类别失败/超时必须阻断，一般类别遵守 fail_policy，默认 fail-closed。
+必须已声明；关键类别失败/超时必须阻断，一般类别遵守 fail_policy，默认 fail-closed。
 timeout 默认 200ms。streaming 的 enabled/chunk_size/context_size/parallel 保留，
-chunk/context_size 单位为字符，stream_first 默认 false；block/redact 禁止先放流。
-filter_policy.rule_pack 也采用 policy 类 ComponentRef，不自报签名替代注册制品。
+chunk/context_size 单位为字符，stream_first 默认 false。存在 block/redact、关键
+类别或 fail-closed 时，禁止先放流，以免检查失败时已经泄露输出。
 
-policy 为 ComponentRef，引用已发布规则包，或引用包内 ./rules/policy.yaml 草稿。
+policy 为 {package,version?,config?}：package 指定已发布规则包的标识，或包内
+./rules/policy.yaml。version 是可选的制品版本，不另建通用组件版本系统。
+filter_policy.rule_pack 使用同一规则包格式，但只用于内容过滤规则；policy 面向
+运行策略。两者作用阶段不同，均不能解除已有拒绝。
+
 policy.yaml 遵循 policy-package.schema.json：spec_version/kind/name/version/rules/tests
-必填，rules 为包内规则文件，tests 为包内用例目录；可声明 config_schema、依赖、资源、
-所需权限、integrity/signature。路径相对清单目录且不得越界。摘要不是签名。
+必填，rules 为包内规则文件，tests 为包内用例目录；可声明 config_schema、
+integrity/signature。路径相对清单目录且不得越界。依赖及组合沿用 Plugin，规则
+清单不再定义另一套组件依赖/资源/权限图。摘要不是签名。
 
-Agent 中不再出现 policy.package/publish。测试执行、签名验证、不可变版本、发布和
-回滚由平台制品服务完成。编译只检查清单、配置和文件存在性，本地包始终记录为
-local_draft，不因为写了 signature 就标记已认证。旧 policies 继续累积约束，任何
-拒绝都不能由 Hook 或另一层 allow 解除。
+编译检查本地清单、所选版本、配置和文件存在性；不联网获取参数 Schema，不回显
+敏感参数。只报告本地包尚待发布，不执行规则用例、验签或发布，也不提供 publish
+开关。旧 policies 继续累积约束，任何拒绝都不能由 Hook 或另一层 allow 解除。
 
 ### 5.8 identity：声明运行身份及权限需求，不授权
 
-identity.profile 为 BindingRef；permissions.require[] 项为
+identity.profile 为运行身份的字符串标识；permissions.require[] 项为
 {actions: [...], resource: {type, id}}。没有 effect、principal、角色或人员绑定。
 这是申请的最小访问能力，平台按部署主体、租户策略、资源 ACL 和约束审批；
 不能通过写 require 获取额外权限，也不能借 profile 名称冒充其他主体。
 省略 identity 沿用部署环境授权基线，不产生全权限默认值。
 
 identity 只属于 Agent，不作为 Plugin 贡献或 exports 对象。否则导入业务能力就
-可能顺带携带发布者的运行身份。组件自己的权限需求在可信实现目录/规则制品中
-声明，编译器汇总选中组件及其依赖的权限请求，交由平台审批，而非写入授权结果。
+可能顺带携带发布者的运行身份。identity.permissions.require 保存 Agent 请求的
+权限；插件导入不产生授权，平台需在实际接入实现时审核全部访问需求。本仓库不
+推断隐藏的权限依赖，也不声称已完成权限闭包检查。
 平台的人类用户访问控制、记忆管理授权和 IAM 引擎配置在本规格之外。
 
 ### 5.9 eval 与 experiments：可选离线附件
 
 eval 可内联或引用外部 YAML。新模式必填 definition_id/definition_version/benchmark/
-metrics；benchmark 为 {id,version,task_type}。backend 可兼容字符串或使用 evaluator
-类 ComponentRef。auto_run 默认 manual，可显式 on_create；创建服务需另外实现该行为。
+metrics；benchmark 为 {id,version,task_type}。backend 是评测后端字符串标识。
+auto_run 默认 manual，可显式 on_create；创建服务需另外实现该行为。
 
 | 字段 | 契约 |
 |---|---|
 | metrics[] | metric_id/direction(higher/lower)/aggregation(mean/p50/p95/ratio)/scorer 必填；requires_reference/weight 可选，id 唯一 |
-| scorer | 原字符串 id 兼容；新 ComponentRef 由可信目录校验参数，参数只放 scorer.config，不能与旧 metrics[].config 双写 |
+| scorer | 字符串标识选择评分实现，实现参数放 metrics[].config；不另设 scorer.ref 或嵌套参数入口 |
 | correctness | method: reference/assertions/llm_judge；对应提供 reference_field/assertions/judge；pass_rule: all/any/weighted，weighted 要求指标权重 |
 | assertions/judge | assertion 为 path/op/value；judge 为 model/rubric/seed，模型引用要有效 |
 | robustness | repeats（默认 1）、perturbations: typo/paraphrase/adversarial/prompt_injection/tool_failure、variance_threshold |
@@ -409,8 +419,8 @@ metrics；benchmark 为 {id,version,task_type}。backend 可兼容字符串或�
 | gates/isolation/matrix | 保留质量、成本、隔离、模型/底座矩阵；efficiency.p95 不与旧 max_p95_latency_s 双写 |
 
 旧 dataset/evaluators 模式保留，不能混入新 benchmark/metrics 评分模式；efficiency
-不替代质量/成本门槛。评测后端、评分器及其依赖的权限单独保存，不能扩大普通运行
-权限。普通运行不执行评测或实验，也不因其执行服务缺失而被阻断。
+不替代质量/成本门槛。评测任务的访问权限由平台单独审核，不能扩大普通运行权限。
+普通运行不执行评测或实验，也不因其执行服务缺失而被阻断。
 
 experiments 必填 variants/assignment/sample_size/metrics/significance/decision_rule。
 variant 的 config 是 Agent 字段覆盖（提示词用 instructions），对象递归合并、数组
@@ -425,92 +435,55 @@ sample_size 至少 2，paired 为共享题目数，分组为总题目数。统�
 metrics 必须引用已声明指标，guardrails 门槛 min<=max。decision_rule 只生成发布建议，
 不授予自动部署权限。评测与统计服务不在本次实现范围。
 
-## 6. 统一引用、组合与准入契约
+## 6. 可插拔能力与 Plugin 的关系
 
-统一接入语义，不强行统一所有业务字段。已有 MCP/Skill/Hook/Plugin 的专用格式、
-模型标识和提供者字符串继续兼容；新增实现入口使用同一 ComponentRef。
+插槽定义一类能力需要表达的配置和行为；实现遵守该能力的输入输出、生命周期和
+失败约定，才能替换接入。YAML 的一个字符串标识本身不会使代码自动可插拔。
+这次只定义配置与校验，后端加载、接口实现和注册服务留待后续。
 
-```yaml
-memory:
-  provider:
-    ref: memory/mem0
-    version: "1.2.3"
-    config: { namespace: research }
-    requires: [search]
-  store: user-memory
-  write_policy: readonly
-telemetry:
-  profile: research-observability
-identity:
-  profile: research-worker
-  permissions:
-    require:
-      - actions: [read]
-        resource: { type: knowledge, id: research-papers }
-```
+### 6.1 沿用已有入口，避免重复协议
 
-ComponentRef 的 ref 必填；version 为精确 SemVer（含预发布/构建标识），不接受 latest
-或范围；config 是实现参数；requires 是所需能力，不能据此自证实现已经支持。
-同一编译中一个逻辑实现 id 只选一个 kind/版本；可多次用不同参数。省略 version
-时由平台目录快照提供已选版本，保存到编译结果，执行时不得重新浮动解析。
-Plugin 包的已有版本范围规则不变，它解决包兼容，ComponentRef 解决实现选择。
+| 用途 | 写法与边界 |
+|---|---|
+| 导入能力包 | 原有 plugins 字符串或 plugins[].ref；with 绑定参数，select 选择能力，override 显式覆盖 |
+| 记忆/检索实现 | 原有 memory.provider/config、rag.provider/config，reranker 保留字符串 |
+| 沙箱提供者 | sandbox.provider.type/params；type 表示提供者，旧 sandbox.type 表示隔离机制，两者职责不同 |
+| 内容过滤 | filters[].filter_id/config；实例 name 可选 |
+| 上下文压缩 | compressor.compressor_id/config；entry_compaction.backend/config 选择工具结果预处理实现 |
+| 评测/评分 | eval.backend、metrics[].scorer/config；评测不进入普通运行调用链 |
+| 环境资源 | memory.store、sandbox.template、telemetry.profile、identity.profile、cred_id 均用字符串标识 |
 
-BindingRef 为字符串或 {ref}，不允许 version/config/endpoint/auth。它指向资源实例
-或受控环境配置；目录记录 kind/revision，平台负责实际连接和授权。实现版本和
-环境实例修订不是同一概念。benchmark 的声明版本须与目录中的资源修订一致。
+这些选择字段用于替换不同职责的实现；不要求全部改叫 ref，也不创建通用组件目录、
+第二套依赖解析器或资源绑定对象。后端服务的版本选择和实际可用性由后续平台接入
+负责，当前编译结果不声称已锁定这些外部实现。Plugin 包继续使用原有版本、依赖、
+config_schema、with 和选择机制。第三方参数不能仅凭通过通用 object 校验就宣称有效。
 
-### 6.1 可信目录与校验
-
-capability.schema.json 定义目录快照 {components,bindings}，由调用方通过
-SpecCompiler(component_catalog=...) 或 validate --catalog <file.json> 提供，不能
-放进 agent.yaml。示例 catalog.example.json 只是可重复测试数据，不能冒充生产目录。
-
-components 按 ref 索引，每项必填 kind/version/contract/config_schema，可选
-capabilities/dependencies/resources/permissions/integrity。kind 包括 memory/rag/
-retriever/compressor/filter/policy/sandbox/scorer/evaluator/reranker；对应契约标识为
-agentspec.<kind>/v1。该标识描述插槽语义版本，不证明实现代码或行为测试已通过。
-各实现仍需遵守自己的输入输出、生命周期和失败协议，后端接口不在本次实现。
-
-dependencies[] 复用 ComponentRef 并加必填 kind；resources[] 为 {ref,kind}；
-permissions[] 为权限请求，不是授予。bindings 按 ref 索引，每项 kind/revision 必填，
-kind 为 memory_store/sandbox_template/telemetry_profile/identity_profile/credential/benchmark。
-目录不包含连接秘密；不得允许 Agent 作者提交目录绕过平台审批。
-
-编译检查类型和契约版本、精确实现版本、参数 JSON Schema、显式和插槽推导的能力
-（如过滤阶段、压缩方法、GPU）、依赖闭包、循环/深度、资源类型及修订。Schema
-解析只用本地注册表，不联网加载外部 $ref；错误不回显配置值。config_schema
-负责验证，不自动填充所有 default。存在目录但缺项/不匹配会失败；未提供目录时
-记录 unresolved 及信息提示，不能宣称外部引用已验证。
-
-AgentPlan.reference_requirements 保留来源、kind、版本/修订、状态、依赖与权限来源。
-resolved 仅表示元数据吻合；local_draft 仅表示本地制品可检查。摘要与签名声明均
-不等于校验通过。permission_requirements 与 evaluation_permission_requirements
-分别记录运行和评测需求；它们都不能替代实际授权。
+例如一个 Plugin 可打包 memory 与 context 配置；使用者通过 plugins[].select 只
+选择其中需要的能力，通过 with 绑定参数，或在 Agent 自身配置相同插槽来覆盖。
+exports 声明哪些能力可导出；制品生成与发布另行实现，不能把身份和凭据一起打包。
 
 ### 6.2 组合、冲突、覆盖与资源归属
 
 | 类型 | 规则 |
 |---|---|
 | 命名集合 | models 按名称合并，已有 tools/mcp/skills 沿用名称规则；重复须显式 override，@self 最后覆盖 |
-| 过滤器集合 | 优先按实例 name，否则按 ref+stage_scope 合并；跨包重复须 override，单包内重复报错 |
+| 过滤器集合 | 优先按实例 name，否则按 filter_id+stage_scope 合并；跨包重复须 override，单包内重复报错 |
 | 单例策略块 | model/runtime/context/telemetry/sandbox/eval、memory/rag 和 filter_policy/policy 整块替换，不猜测深合并 |
 | Hook | 沿用已有事件列表追加，不造第二套注册体系 |
-| 安全和身份 | 包内 guardrails 随选择保留；identity 不属于插件；所需权限仅由实际选中组件及其依赖汇总 |
-| 文件资源 | 按所属 Agent、Plugin 或制品清单根解析，拒绝越界；引用与配置不读取实际秘密 |
+| 安全和身份 | 包内 guardrails 随选择保留；identity 不属于插件；插件不能扩大平台授权 |
+| 文件资源 | 按所属 Agent、Plugin 或制品清单根解析，拒绝越界，不读取实际秘密 |
 
 select/exports 对 model/models/runtime/context/telemetry/sandbox/eval 使用布尔选择，
-对具名组件使用现有列表。选择不自动补回未选依赖；缺少模型等引用时报错，防止
-导入隐藏能力。导出目标无法承载新契约时拒绝，不能悄悄丢字段。Agent exports 到
-制品生成及发布仍未实现，必须消费这些依赖/资源/权限信息后再生成可移植包。
+对具名组件使用现有列表。选择不自动补回未选依赖；缺少模型或 context 来源时报错。
+导出目标无法承载新契约时拒绝，不能悄悄丢字段。Agent exports 到制品生成及发布
+仍未实现；未来打包器必须同时处理所选能力的文件资源、依赖和环境配置。
 
-### 6.3 执行准入与设计依据
+### 6.3 校验与执行边界
 
-目录解析不是提供者构造，不是代码加载，也不是权限审批。未实现的运行契约由
---execution/run/build 明确报告；普通运行不要求离线评测后端。平台后续实现需先
-满足相应契约，再解除准入限制，不能把不支持的要求静默降级。
+validate --strict 检查字段、插件参数和依赖、能力合并、内部引用与本地文件。模型
+支持情况可额外由调用方提供 model_capabilities；未提供时只报告仍需接入校验。
+其他外部实现是否存在、参数是否合法、是否有权限，都必须由平台接入阶段确认。
+不提供一份 Agent 自报目录来替代这些检查。
 
-边界设计参考了 [OpenTelemetry Collector 的集中采集/导出配置](https://opentelemetry.io/docs/collector/configuration/)、
-[Kubernetes 区分工作负载身份与权限授权](https://kubernetes.io/docs/concepts/security/service-accounts/)，
-以及 [JSON Schema 的模块化引用机制](https://json-schema.org/understanding-json-schema/structuring)。
-这些是职责划分的参考；本规范是面向 Agent 平台的设计判断，不宣称兼容上述产品的
-全部协议，也不把它们的配置结构复制为新的 Agent 插槽。
+未实现的运行契约由 --execution/run/build 明确报告；普通运行不要求离线评测
+后端。后续实现满足相应契约后才解除准入限制，不能静默降级。

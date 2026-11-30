@@ -248,7 +248,7 @@
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/FilterPolicy"
         },
         "policy": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/PolicySelection"
         }
       }
     },
@@ -411,10 +411,24 @@
           }
         },
         "provider": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "params": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "type"
+          ]
         },
         "template": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/BindingRef"
+          "type": "string",
+          "minLength": 1
         },
         "requirements": {
           "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/SandboxRequirements"
@@ -816,15 +830,8 @@
       ],
       "properties": {
         "provider": {
-          "oneOf": [
-            {
-              "type": "string",
-              "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$"
-            },
-            {
-              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
-            }
-          ]
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$"
         },
         "mount": {
           "enum": [
@@ -866,7 +873,8 @@
           "additionalProperties": true
         },
         "store": {
-          "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/BindingRef"
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -880,15 +888,8 @@
       ],
       "properties": {
         "provider": {
-          "oneOf": [
-            {
-              "type": "string",
-              "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$"
-            },
-            {
-              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
-            }
-          ]
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9_-]*|custom:[a-zA-Z0-9_.:-]+)$"
         },
         "mount": {
           "enum": [
@@ -929,15 +930,8 @@
           "default": 8
         },
         "reranker": {
-          "oneOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "acl_passthrough": {
           "type": "boolean",
@@ -1087,15 +1081,8 @@
           }
         },
         "backend": {
-          "oneOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "$ref": "https://agent-spec.dev/schemas/capability.schema.json#/$defs/ComponentRef"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "definition_id": {
           "type": "string",

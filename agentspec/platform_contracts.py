@@ -314,7 +314,7 @@ def validate_platform(
         names = [s["name"] for s in sources]
         unique(names, "context.sources")
         for source in sources:
-            ref = source.get("ref")
+            ref = source["name"]
             if ref == "memory" and memory is None:
                 error(
                     "E_CONTEXT_SOURCE",
@@ -334,7 +334,7 @@ def validate_platform(
                 error(
                     "E_CONTEXT_SOURCE",
                     "context.sources",
-                    "source ref must identify configured memory or rag.<source>",
+                    "source name must identify configured memory or rag.<source>",
                 )
         assembly = context["assembly"]
         capacity = (model or {}).get("context_window")
@@ -418,13 +418,11 @@ def validate_platform(
                 "system instructions and tool-call/result pairs must remain protected",
             )
         strategy = compression.get("strategy", "truncate")
-        if (
-            strategy != "truncate" or assembly.get("on_overflow") == "compress"
-        ) and not compression.get("compressor"):
+        if strategy != "truncate" and not compression.get("compressor"):
             error(
                 "E_COMPRESSOR_REQUIRED",
                 "context.compression",
-                "declare a compressor implementation for nontrivial/overflow compression",
+                "declare a compressor implementation for nontrivial compression",
             )
         if assembly.get("on_entry") and not compression.get("entry_compaction"):
             error(
@@ -518,7 +516,11 @@ def validate_platform(
     filters = guards.get("filters", [])
     unique(
         [
-            ("name", f["name"]) if "name" in f else ("ref", f["ref"], f["stage_scope"])
+            (
+                ("name", f["name"])
+                if "name" in f
+                else ("filter_id", f["filter_id"], f["stage_scope"])
+            )
             for f in filters
         ],
         "guardrails.filters",
@@ -538,14 +540,18 @@ def validate_platform(
             "guardrails.filter_policy",
             "critical category must be configured",
         )
-    if policy.get("streaming", {}).get("stream_first") and any(
-        v["action"] in {"block", "redact"}
-        for v in policy.get("categories", {}).values()
+    if policy.get("streaming", {}).get("stream_first") and (
+        policy.get("fail_policy", "fail-closed") == "fail-closed"
+        or policy.get("critical_categories")
+        or any(
+            v["action"] in {"block", "redact"}
+            for v in policy.get("categories", {}).values()
+        )
     ):
         error(
             "E_FILTER_STREAMING",
             "guardrails.filter_policy.streaming",
-            "blocking/redaction requires buffered output, not stream_first",
+            "blocking, redaction and fail-closed checks require buffering before output",
         )
     return telemetry
 
