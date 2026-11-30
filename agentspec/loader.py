@@ -12,7 +12,7 @@ import yaml  # type: ignore
 
 from .diagnostics import DiagnosticReport
 from .contracts import bind_config
-from .types import LoadedPluginPackage, SkillBundle
+from .types import LoadedPluginPackage, SkillBundle, PLATFORM_FACETS
 
 _FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?\r?\n)---\r?\n?(.*)$", re.DOTALL)
 _CONFIG_REF_RE = re.compile(r"\$\{(?:config|user_config)\.([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -474,6 +474,7 @@ class PluginResolver:
                 raw.get("guardrails"), resolved_cfg, sensitive, False, f"{location}.guardrails", pid, report, typed=True
             ),
             agents=tuple(raw.get("agents") or ()),
+            platform_facets=_interpolate_non_secret_config({k: raw[k] for k in PLATFORM_FACETS if k in raw}, resolved_cfg, sensitive, False, f"{location}.platform", pid, report, typed=True),
             vendor_overlays=overlays,
             on_mismatch=on_mismatch,
             on_partial_match=on_partial,
@@ -502,7 +503,8 @@ class PluginResolver:
         mcp_raw: dict[str, Any] = {}
         if (pkg_dir / "mcp.json").is_file():
             mcp_raw = dict(json.loads((pkg_dir / "mcp.json").read_text(encoding="utf-8")).get("mcpServers") or {})
-        hooks_obj = _load_hooks_field(None, pkg_dir)
+        contributes = dict(ext.get("contributes") or {})
+        hooks_obj = _load_hooks_field(contributes.get("hooks"), pkg_dir)
         overlays = dict(ext.get("x-harness") or {})
         if isinstance(openai_ext, dict):
             overlays.setdefault("codex", {"required": False, **openai_ext})
@@ -510,7 +512,6 @@ class PluginResolver:
         compat_harnesses = dict(compat.get("harnesses") or {})
         for th in target_harness:
             compat_harnesses.setdefault(th, "*")
-        contributes = dict(ext.get("contributes") or {})
         return LoadedPluginPackage(
             plugin_id=pid,
             kind="hybrid" if overlays else "open",
@@ -530,6 +531,7 @@ class PluginResolver:
             rag=_interpolate_non_secret_config(contributes.get("rag"), resolved_cfg, sensitive, False, f"{location}.rag", pid, report, typed=True),
             guardrails=_interpolate_non_secret_config(contributes.get("guardrails"), resolved_cfg, sensitive, False, f"{location}.guardrails", pid, report, typed=True),
             agents=tuple(contributes.get("agents") or ()),
+            platform_facets=_interpolate_non_secret_config({k: contributes[k] for k in PLATFORM_FACETS if k in contributes}, resolved_cfg, sensitive, False, f"{location}.platform", pid, report, typed=True),
             vendor_overlays=overlays,
             on_mismatch=on_mismatch,
             on_partial_match=on_partial,

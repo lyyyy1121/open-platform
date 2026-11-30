@@ -170,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--harness", help="Override `harness.adapter` during validation.")
     p_val.add_argument("--strict", action="store_true", help="Treat degradation warnings as errors.")
     p_val.add_argument("--format", choices=["text", "json"], default="text")
-    p_val.add_argument("--execution", action="store_true", help="Also check whether the current runtime implements every declared contract.")
+    p_val.add_argument("--execution", action="store_true", help="Also check support for contracts required by an ordinary Agent run (not offline evaluation or management APIs).")
     p_val.set_defaults(func=cmd_validate)
 
     p_doc = sub.add_parser("doctor", help="Probe host CLIs (claude, codex, pi, dsh) and verify plugin SemVer compatibility.")

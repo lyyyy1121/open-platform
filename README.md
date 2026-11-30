@@ -2,10 +2,18 @@
 
 一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 通过配置生成与本地 MCP/Hook 运行时桥接，可同时适配 **Claude Code、Codex、Pi、DeepSeek Harness** 等不同智能体运行环境。
 
-0.1 的增量契约校验补充了插件参数类型、可选的组件选择、覆盖冲突和 Agent 能力
-导出声明。协议与已有 CLI 入口保持一致；参见 [组件选择示例](examples/plugin-selection/agent.yaml)
-以及 [仍缺少的能力与本次范围](CONTRACT_GAPS.md)。`exports` 目前仅声明和校验导出范围，
-不执行发布；现有 `build-plugin` 仍使用插件目录。
+在已合入的 0.1 上增量补齐 11 个方面的声明：模型参数、模型路由、运行预算与
+Hook、上下文、观测审计、记忆管理、沙箱、内容护栏、权限、评测及离线实验。
+新增顶层 `runtime`、`context`、`telemetry`、`identity`；已有的 `hooks`、
+`memory`、`sandbox`、`guardrails`、`eval` 直接扩展，避免重复插槽。
+完整字段与兼容关系见 [SPEC.md 第 5 节](SPEC.md#5-平台能力增量契约)，
+可校验示例见 [research-agent](examples/research-agent/agent.yaml)。
+
+插件参数、`plugins[].select`、覆盖冲突和 Agent `exports` 也一并校验。
+新增能力块可放入插件并按块选择；护栏和身份约束不能通过选择丢弃。
+参见 [组件选择示例](examples/plugin-selection/agent.yaml) 和
+[实现边界](CONTRACT_GAPS.md)。`exports` 目前仅声明和校验导出范围，不执行发布；
+`build-plugin` 仍使用插件目录，遇到目标格式不能承载的新平台能力时明确拒绝。
 
 **规格合法不等于当前后端可执行。** `validate --strict` 检查声明和引用；增加
 `--execution` 检查当前实现是否支持这些声明。缺少沙箱、网关、Provider、提示词
@@ -23,6 +31,7 @@ agent-spec/
 ├── pyproject.toml                   # Python 包配置与 `agentspec` CLI 入口
 ├── schema/                          # Draft 2020-12 JSON Schemas (v0.1)
 │   ├── agent-spec.schema.json       # 顶层智能体配置规范
+│   ├── platform.schema.json         # 11 个方面的增量类型，复用同一编译器
 │   ├── plugin.schema.json           # 插件包清单规范 (兼容 Agent Plugins 1.1.0 + 参数声明 + 版本兼容约束)
 │   ├── skill.schema.json            # Agent Skills 技能与斜杠命令规范 (SKILL.md)
 │   ├── mcp.schema.json              # MCP 服务配置规范 (stdio / streamable-http / sse)
@@ -46,11 +55,12 @@ agent-spec/
 
 ## 常用命令
 
-依赖：`pyyaml`、`jsonschema`、`referencing`（Python >= 3.11）：
+依赖：`pyyaml`、`jsonschema`、`referencing`、`rfc3339-validator`（Python >= 3.11；`pip install -e .`）：
 
 ```bash
 # 1. 校验 agent.yaml（Schema 结构、插件参数、引用完整性与目标 Harness 兼容性）
 PYTHONPATH=. python3 -m agentspec validate --strict examples/code-guardian/agent.yaml
+PYTHONPATH=. python3 validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
 
 # 2. 检查本机已安装的 claude / codex / pi / dsh 版本，并核对是否满足插件版本要求
 PYTHONPATH=. python3 -m agentspec doctor examples/code-guardian/agent.yaml

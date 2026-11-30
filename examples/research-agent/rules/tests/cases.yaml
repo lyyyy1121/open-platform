@@ -1,0 +1,5 @@
+# Publication test cases are declarations; no publisher is implemented here.
+cases:
+  - name: pii-is-redacted
+    input: example-sensitive-content
+    expected: redact

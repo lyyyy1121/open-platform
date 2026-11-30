@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import re
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,8 @@ from referencing.jsonschema import DRAFT202012
 
 from . import SPEC_VERSION
 from .diagnostics import DiagnosticReport, satisfies_semver
-from .contracts import check_selection, select_plugin
+from .contracts import check_selection, select_plugin, finite_json
+from .platform_contracts import normalize_models, validate_platform, validate_eval, deep_merge
 from .loader import (
     PluginResolver,
     load_yaml,
@@ -22,6 +24,7 @@ from .loader import (
     _load_hooks_field,
 )
 from .types import (
+    PLATFORM_FACETS,
     AgentPlan,
     CompiledPolicy,
     FunctionToolPlan,
@@ -48,6 +51,7 @@ SCHEMA_FILES = {
     TRAJ_SCHEMA_URI: "trajectory.schema.json",
     MCP_SCHEMA_URI: "mcp.schema.json",
     FN_SCHEMA_URI: "function-tool.schema.json",
+    "https://agent-spec.dev/schemas/platform.schema.json": "platform.schema.json",
 }
 
 _PLUGIN_PLACEHOLDER_RE = re.compile(r"\$\{PLUGIN_(?:ROOT|DATA)\}")
@@ -89,6 +93,9 @@ def validate_json_schema(
     subschema: dict[str, Any] | None = None,
     redact_values: bool = False,
 ) -> None:
+    if not finite_json(value):
+        report.error("E_SCHEMA_INVALID", base_path or "<root>", "configuration must contain finite JSON-compatible values")
+        return
     target = subschema if subschema is not None else raw_schemas[schema_uri]
     validator = Draft202012Validator(target, registry=reg)
     schema_tag = schema_uri.split("/")[-1]
@@ -136,8 +143,9 @@ def _detect_dag_cycle(steps: list[dict[str, Any]]) -> list[str] | None:
 class SpecCompiler:
     """Compiles `agent.yaml` (and nested sub-agents / plugins) into an immutable `AgentPlan`."""
 
-    def __init__(self, capabilities_map: dict[str, HarnessCapabilities]) -> None:
+    def __init__(self, capabilities_map: dict[str, HarnessCapabilities], *, model_capabilities: dict | None = None) -> None:
         self._caps = capabilities_map
+        self._model_capabilities = model_capabilities
         self._raw_schemas, self._reg = load_schema_registry()
         self._plugin_resolver = PluginResolver(
             schema_validator=lambda val, uri, loc, rep, sub: validate_json_schema(
@@ -195,6 +203,7 @@ class SpecCompiler:
     def _validate_plugin_facets(self, package: LoadedPluginPackage, location: str, report: DiagnosticReport) -> None:
         fields = {"tools": package.tools, "mcp": package.mcp_servers, "memory": package.memory,
                   "rag": package.rag, "guardrails": package.guardrails, "agents": list(package.agents)}
+        fields.update(package.platform_facets)
         if package.hooks:
             fields["hooks"] = {"events": package.hooks}
         for name, value in fields.items():
@@ -214,7 +223,9 @@ class SpecCompiler:
         inherited_harness: str | None,
         host_probes: dict[str, HostReadiness] | None,
         report: DiagnosticReport,
+        validate_variants: bool = True,
     ) -> AgentPlan | None:
+        authored_spec = copy.deepcopy(spec)
         # ── Pass 1: JSON Schema validation ──────────────────────────────────
         validate_json_schema(spec, ROOT_SCHEMA_URI, self._raw_schemas, self._reg, prefix.rstrip("."), report)
         if report.errors:
@@ -294,6 +305,15 @@ class SpecCompiler:
         # Build `@self` overlay layer from inline blocks
         self_pkg = self._build_self_overlay(spec, root, prefix, report)
         active_plugins.append(self_pkg)
+        platform_values: dict[str, Any] = {}
+        platform_roots: dict[str, Path | None] = {}
+        for pkg in active_plugins:
+            for key, value in pkg.platform_facets.items():
+                if key in platform_values and not (pkg.override or pkg.plugin_id == "@self"):
+                    report.error("E_PLATFORM_FACET_COLLISION", f"{prefix}{key}", f"multiple plugins provide {key}; use override or select")
+                platform_values[key] = copy.deepcopy(value)
+                platform_roots[key] = pkg.root_dir
+        spec = {**spec, **platform_values}
 
         # ── Pass 3: Merge facets, check collisions, isolation, workflow & eval ──
         # Instructions
@@ -396,6 +416,7 @@ class SpecCompiler:
         ask_timeout = 86400
         mcp_enforcement = "auto"
         active_overlay: dict[str, Any] = {}
+        guard_extensions: dict[str, Any] = {}
 
         for pkg in active_plugins:
             can_override = pkg.override or pkg.plugin_id == "@self"
@@ -445,6 +466,14 @@ class SpecCompiler:
                 hooks_merged.setdefault(ev_name, []).extend(groups if isinstance(groups, list) else [])
 
             if isinstance(pkg.guardrails, dict):
+                if "filters" in pkg.guardrails:
+                    guard_extensions.setdefault("filters", []).extend(copy.deepcopy(pkg.guardrails["filters"]))
+                for key in ("filter_policy", "policy"):
+                    if key in pkg.guardrails:
+                        if key in guard_extensions and not can_override:
+                            report.error("E_PLATFORM_FACET_COLLISION", f"{prefix}guardrails.{key}", "multiple plugin policies require explicit override")
+                        guard_extensions[key] = copy.deepcopy(pkg.guardrails[key])
+                        platform_roots["guardrails." + key] = pkg.root_dir
                 if "ask_timeout" in pkg.guardrails:
                     ask_timeout = int(pkg.guardrails["ask_timeout"])
                 if "mcp_enforcement" in pkg.guardrails:
@@ -609,9 +638,16 @@ class SpecCompiler:
         if default_model is not None:
             model_pool["default"] = default_model
 
+        default_model, model_pool = normalize_models(default_model, model_pool, report, prefix, self._model_capabilities)
+
         self._validate_models_and_capabilities(
             default_model, model_pool, policies_compiled, labels_merged, has_ask_guardrail, adapter_id, caps, prefix, report
         )
+        for index, fallback in enumerate((default_model or {}).get("routing", {}).get("fallback", [])):
+            reference = fallback["model"]
+            candidate = model_pool.get(reference, {"name": reference})
+            self._validate_models_and_capabilities(candidate, model_pool, [], {}, False, adapter_id, caps,
+                                                  f"{prefix}model.routing.fallback[{index}].", report)
 
         workflow = dict(spec["workflow"]) if isinstance(spec.get("workflow"), dict) else None
         if workflow is not None:
@@ -620,7 +656,16 @@ class SpecCompiler:
         sandbox = dict(spec.get("sandbox") or {"type": "none"})
         self._validate_sandbox(sandbox, prefix, report)
 
-        eval_spec = self._validate_eval(spec.get("eval"), root, set(model_pool), prefix, report)
+        eval_spec = self._validate_eval(spec.get("eval"), platform_roots.get("eval", root), set(model_pool), prefix, report)
+        if eval_spec is not None and not report.errors:
+            def check_variant(config, index):
+                variant = deep_merge({k: v for k, v in authored_spec.items() if k != "eval"}, config)
+                # A plugin may itself contribute eval; experiments do not recursively evaluate experiments.
+                self._compile_dict(variant, root=root, prefix=f"{prefix}eval.experiments.variants[{index}].", harness_override=harness_override,
+                                   inherited_harness=inherited_harness, host_probes=host_probes, report=report, validate_variants=False)
+            validate_eval(eval_spec, set(model_pool), prefix, report, check_variant if validate_variants else None)
+        telemetry = validate_platform(spec, default_model, merged_memory, merged_rag, guard_extensions, platform_roots, root, prefix, report)
+        trajectory = telemetry.get("trajectory", spec.get("trajectory", {"format": "ATIF", "schema_version": "ATIF-v1.8", "sink": "jsonl"}))
 
         # Validate companion on-disk Agent Plugins 1.1.0 files if present
         if root is not None:
@@ -639,10 +684,13 @@ class SpecCompiler:
                 "tools": set(functions_merged) | set(builtins_merged) | {d.name for d in delegation_plans},
                 "hooks": set(hooks_merged), "agents": set(sub_agents_by_name),
                 "memory": merged_memory is not None, "rag": merged_rag is not None,
-                "guardrails": bool(policies_compiled or labels_merged)}, f"{prefix}exports", report)
-            if policies_compiled or labels_merged:
+                "guardrails": bool(policies_compiled or labels_merged or guard_extensions),
+                **{k: k in spec for k in PLATFORM_FACETS}}, f"{prefix}exports", report)
+            if policies_compiled or labels_merged or guard_extensions:
                 exports["guardrails"] = True
-        for idx, pattern in enumerate((spec.get("trajectory") or {}).get("redact") or []):
+            if spec.get("identity"):
+                exports["identity"] = True
+        for idx, pattern in enumerate(trajectory.get("redact") or []):
             try:
                 re.compile(pattern)
             except re.error:
@@ -679,7 +727,7 @@ class SpecCompiler:
             labels=labels_merged,
             policies=tuple(policies_compiled),
             sandbox=sandbox,
-            trajectory=dict(spec.get("trajectory") or {"format": "ATIF", "schema_version": "ATIF-v1.8", "sink": "jsonl"}),
+            trajectory=copy.deepcopy(trajectory),
             workflow=workflow,
             eval_spec=eval_spec,
             active_vendor_overlay=active_overlay,
@@ -687,9 +735,15 @@ class SpecCompiler:
             trace_fidelity=caps.trace_fidelity if caps else "bridged_events",
             degradation_warnings=tuple(degradation_warnings),
             exports=exports,
+            runtime=copy.deepcopy(spec.get("runtime", {})), context=copy.deepcopy(spec.get("context", {})),
+            telemetry=telemetry, identity=copy.deepcopy(spec.get("identity", {})),
+            guardrail_extensions=guard_extensions,
+            platform_origins={k: str(v.resolve()) if v else None for k, v in platform_roots.items()},
             deferred_features=tuple(
                 [f"harness.{k}" for k in ("max_iterations", "compaction", "retry", "config") if k in harness_block]
-                + [f"model.{k}" for k in (default_model or {}) if k not in ("name",) and not (k == "reasoning_effort" and adapter_id == "codex")]
+                + [f"model.{k}" for k in (default_model or {}) if k != "name"
+                   and not (k == "reasoning_effort" and adapter_id == "codex")
+                   and not (k == "modelParams" and (not default_model[k] or (adapter_id == "codex" and set(default_model[k]) <= {"reasoning_effort"})))]
                 + unimplemented_controls
             ),
         )
@@ -707,6 +761,7 @@ class SpecCompiler:
                 skills.append(bundle)
         hooks_obj = _load_hooks_field(spec.get("hooks"), root) if "hooks" in spec else {}
         return LoadedPluginPackage(
+            platform_facets={k: copy.deepcopy(spec[k]) for k in PLATFORM_FACETS if k in spec},
             plugin_id="@self",
             kind="self",
             version=spec.get("version"),
@@ -978,13 +1033,13 @@ class SpecCompiler:
             report.error("E_WORKFLOW_CYCLE", f"{prefix}workflow.steps", f"dependency cycle detected: {' -> '.join(cyc)}")
 
     def _validate_sandbox(self, sandbox: dict[str, Any], prefix: str, report: DiagnosticReport) -> None:
-        stype = sandbox.get("type", "none")
+        stype = sandbox.get("type", "auto" if sandbox.get("provider") or sandbox.get("template") else "none")
         if stype == "none":
             if sandbox.get("egress_rules"):
                 report.error("E_INERT_SANDBOX", f"{prefix}sandbox.egress_rules", "egress_rules cannot be enforced when sandbox.type is 'none'")
             if sandbox.get("credential_proxy"):
                 report.error("E_INERT_SANDBOX", f"{prefix}sandbox.credential_proxy", "credential_proxy requires an isolating sandbox backend, not 'none'")
-        if stype == "container" and not sandbox.get("container_image"):
+        if stype == "container" and not (sandbox.get("container_image") or sandbox.get("template")):
             report.error("E_CONTAINER_IMAGE_REQUIRED", f"{prefix}sandbox.container_image", "container_image is required when sandbox.type is 'container'")
 
     def _validate_eval(
@@ -1016,6 +1071,8 @@ class SpecCompiler:
                 report,
                 subschema={"$ref": f"{ROOT_SCHEMA_URI}#/$defs/EvalSpec"},
             )
+            if report.errors:
+                return None
         elif isinstance(eval_entry, dict):
             eval_dict = dict(eval_entry)
         if not isinstance(eval_dict, dict):
@@ -1026,6 +1083,14 @@ class SpecCompiler:
             if dpath is not None and not dpath.is_file():
                 report.error("E_EVAL_DATASET_NOT_FOUND", f"{eloc}.dataset", f"evaluation dataset not found: {drel!r}")
         seen_ev: set[str] = set()
+        assignment_file = eval_dict.get("experiments", {}).get("assignment", {}).get("assignment_file")
+        if assignment_file:
+            if eval_root is None:
+                report.error("E_EXPERIMENT_ASSIGNMENT_FILE", eloc, "fixed assignment requires an owning directory")
+            else:
+                assignment_path = resolve_contained_path(eval_root, assignment_file, eloc + ".experiments.assignment", report)
+                if assignment_path is not None and not assignment_path.is_file():
+                    report.error("E_EXPERIMENT_ASSIGNMENT_FILE", eloc, "assignment file does not exist")
         for idx, ev in enumerate(eval_dict.get("evaluators") or []):
             if not isinstance(ev, dict):
                 continue

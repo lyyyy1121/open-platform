@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 
+PLATFORM_FACETS = ("model", "models", "runtime", "context", "telemetry", "identity", "sandbox", "eval")
+
+
 @dataclass(frozen=True)
 class HarnessCapabilities:
     """Evidence-backed static capability declaration for one HarnessAdapter."""
@@ -134,6 +137,7 @@ class LoadedPluginPackage:
     on_mismatch: str = "error"
     on_partial_match: str = "warn_degrade"
     override: bool = False
+    platform_facets: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -179,6 +183,12 @@ class AgentPlan:
     degradation_warnings: tuple[str, ...] = ()
     exports: dict[str, Any] = field(default_factory=dict)
     deferred_features: tuple[str, ...] = ()
+    runtime: dict[str, Any] = field(default_factory=dict)
+    context: dict[str, Any] = field(default_factory=dict)
+    telemetry: dict[str, Any] = field(default_factory=dict)
+    identity: dict[str, Any] = field(default_factory=dict)
+    guardrail_extensions: dict[str, Any] = field(default_factory=dict)
+    platform_origins: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def requires_runtime_bridge(self) -> bool:

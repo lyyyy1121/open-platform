@@ -13,7 +13,7 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from .diagnostics import DiagnosticReport
-from .types import LoadedPluginPackage
+from .types import LoadedPluginPackage, PLATFORM_FACETS
 
 
 def bind_config(
@@ -132,6 +132,7 @@ def facet_inventory(package: LoadedPluginPackage) -> dict[str, set[str] | bool]:
         "memory": package.memory is not None,
         "rag": package.rag is not None,
         "guardrails": bool(package.guardrails),
+        **{k: k in package.platform_facets for k in PLATFORM_FACETS},
     }
 
 
@@ -216,6 +217,7 @@ def select_plugin(
         ),
         memory=copy.deepcopy(package.memory) if selection.get("memory") else None,
         rag=copy.deepcopy(package.rag) if selection.get("rag") else None,
+        platform_facets={k: copy.deepcopy(v) for k, v in package.platform_facets.items() if selection.get(k) or k == "identity"},
         # Guardrails and compatibility/dependency requirements remain mandatory.
         vendor_overlays={},
     )

@@ -71,6 +71,10 @@ def export_plugin_for_target(
     if pkg is None or rep.errors:
         raise ValueError(f"Failed to load plugin at {plugin_dir}: {[e.message for e in rep.errors]}")
 
+    if (pkg.platform_facets
+            or any(k in (pkg.guardrails or {}) for k in ("filters", "filter_policy", "policy"))
+            or any(k in (pkg.memory or {}) for k in ("store", "management"))):
+        raise ValueError("Target plugin exporters do not support platform declarations; refusing to drop them")
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 

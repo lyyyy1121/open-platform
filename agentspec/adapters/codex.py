@@ -72,8 +72,9 @@ def _render_codex_config_toml(plan: AgentPlan, mcp_entries: dict[str, dict[str, 
         bare = mname.split("/", 1)[-1] if mname.startswith("openai/") else mname
         if bare:
             lines.append(f"model = {_toml_quote(bare)}")
-        if plan.default_model.get("reasoning_effort"):
-            lines.append(f"model_reasoning_effort = {_toml_quote(str(plan.default_model['reasoning_effort']))}")
+        effort = plan.default_model.get("modelParams", {}).get("reasoning_effort", plan.default_model.get("reasoning_effort"))
+        if effort:
+            lines.append(f"model_reasoning_effort = {_toml_quote(str(effort))}")
     if plan.sandbox.get("type", "none") == "none":
         lines.append('sandbox_mode = "danger-full-access"')
     else:
