@@ -1,7 +1,6 @@
 # Optional offline attachment using the existing evaluation contract.
 dataset: evals/cases.jsonl
 backend: offline-evaluator
-auto_run: manual
 evaluators:
 - name: groundedness
   type: llm_rubric

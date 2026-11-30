@@ -123,22 +123,8 @@
             "timeout": {
               "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
             },
-            "timeoutMs": {
-              "type": "integer",
-              "minimum": 1
-            },
             "backoff": {
               "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
-            },
-            "onExhausted": {
-              "enum": [
-                "fail",
-                "queue"
-              ]
-            },
-            "queue": {
-              "type": "string",
-              "minLength": 1
             }
           }
         },
@@ -161,9 +147,6 @@
           "required": [
             "require"
           ]
-        },
-        "on_partial_response": {
-          "const": "fail"
         }
       },
       "required": [
@@ -371,16 +354,6 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "apply_to": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "tool_result"
-                    ]
-                  },
-                  "minItems": 1,
-                  "uniqueItems": true
-                },
                 "preserve": {
                   "type": "array",
                   "items": {

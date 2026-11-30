@@ -181,7 +181,7 @@ class PlatformContractTests(unittest.TestCase):
         )
         bad = copy.deepcopy(routing)
         bad["retry"]["timeoutMs"] = 5000
-        self.invalid("E_MODEL_ROUTING_CONFLICT", models=models, model={"routing": bad})
+        self.invalid("E_SCHEMA_INVALID", models=models, model={"routing": bad})
 
     def test_runtime_budgets_and_existing_hook_slot(self):
         plan = self.valid(

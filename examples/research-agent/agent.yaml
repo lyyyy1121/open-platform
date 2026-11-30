@@ -41,12 +41,10 @@ model:
       maxAttempts: 2
       timeout: 30s
       backoff: 1s
-      onExhausted: fail
     total_timeout: 90s
     capabilityFilter:
       require:
       - text
-    on_partial_response: fail
 models:
   judge:
     name: openai/gpt-5.4-mini
@@ -252,8 +250,6 @@ context:
     on_entry: compress
   compression:
     entry_compaction:
-      apply_to:
-      - tool_result
       preserve:
       - error
       - citation

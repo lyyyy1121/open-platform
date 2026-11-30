@@ -254,11 +254,12 @@ JSON Schema，不是某一家 API 的包装对象；`extra` 仅放提供者专�
 |---|---|
 | `primary` | 必填，命名模型键或 `provider/model`；存在 model.name 时须指向同一实际模型 |
 | `fallback[]` | `{model, when}`；when 为 upstream_error / timeout / rate_limited / context_overflow；顺序尝试，不允许重复目标 |
-| `retry` | maxAttempts 含第一次调用，默认 2；timeout 默认 30s；backoff 默认 1s；onExhausted 默认 fail，queue 必须另给 queue 引用 |
-| `retry.timeoutMs` | 兼容毫秒写法，不能与 timeout 同时出现 |
+| `retry` | maxAttempts 含第一次调用，默认 2；timeout 默认 30s；backoff 默认 1s；所有候选与重试耗尽后失败，不在 Agent 中配置排队 |
 | `total_timeout` | 整次模型请求连同重试/降级的期限；还受 runtime.max_duration 剩余时间限制 |
 | `capabilityFilter.require` | 所有路由候选均须满足；不要求无关的评测模型具有相同能力 |
-| `on_partial_response` | 当前只能 fail；已经输出内容或发生工具副作用后禁止透明重试 |
+
+已经输出内容或发生工具副作用后禁止透明重试，这是固定执行约束，不设开关。
+重试超时统一使用带单位的 timeout（如 500ms、30s），不保留同义 timeoutMs。
 
 命名池条目只描述模型，不嵌套 routing/fallback。根 modelParams 覆盖各路由候选的
 同名参数，候选独有参数保留；备模型也要校验。无 root 参数时各候选使用自身参数。
@@ -300,7 +301,7 @@ max_sensitivity 为 public/internal/confidential，默认 internal，不代替�
 | on_overflow/on_entry | overflow: compress/drop/fail，默认 fail；entry 可显式 compress，并必须提供 entry_compaction |
 | compression.compressor | {compressor_id,config?}；选择压缩实现，config 为其参数；非 truncate 策略必须声明，不默认安装第三方压缩器 |
 | compression.strategy | truncate/summary/hybrid/algorithmic；描述处理方式，不代替实现选择；平台接入时核对实现是否支持 |
-| entry_compaction | backend 选择工具结果预处理实现，config 可选；apply_to: [tool_result]、preserve: [error,citation]、timeout、on_failure: passthrough/truncate |
+| entry_compaction | backend 选择工具结果预处理实现，固定处理工具结果，config 可选；preserve: [error,citation]、timeout、on_failure: passthrough/truncate |
 | trim | actions: drop_oldest_history/drop_by_priority/head_tail_keep；head_tail 的 head/tail 是条目数 |
 | protected_spans | system/tool_call_and_result 必须保留，默认也保护 error/citation |
 | timeout/on_failure | 默认 5s/fail，可选 fallback_truncate/return_original/fail |
@@ -425,7 +426,7 @@ dataset 继续指向用例文件，路径相对评测文件所在目录；文件
 | evaluators[].aggregation | 可选 mean/p50/p95/ratio，默认 mean；汇总指标输出，ratio 表示单条用例通过比例 |
 | gates | 沿用 min_pass_rate/max_cost_usd/max_p95_latency_s，增补 token_limit（每条用例的 Agent 运行 token 上限）；不再用 efficiency 重复配置 |
 | robustness | repeats（默认 1）、perturbations：typo/paraphrase/adversarial/prompt_injection/tool_failure；扰动执行与重复评测后端待实现 |
-| backend/auto_run | backend 是评测实现标识；auto_run 默认 manual，可声明 on_create，实际创建触发由平台实现 |
+| backend | 评测实现标识；何时触发评测由平台作业/创建流程配置，不在 Agent 中声明 auto_run |
 | isolation/matrix | 沿用隔离方式及模型、Harness 矩阵 |
 
 评分方式归各 evaluator：模型与 rubric 放在该 evaluator，断言、参考答案映射等

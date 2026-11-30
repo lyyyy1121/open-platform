@@ -8,7 +8,7 @@
 | 方面 | 保留 | 收敛方式 |
 |---|---|---|
 | 模型参数 | model.modelParams 与厂商扩展 | 兼容旧参数，实际支持可用可信模型元数据补充检查 |
-| 模型路由 | 主备、触发条件、重试、期限 | 复用 models，禁止部分输出后透明重试 |
+| 模型路由 | 主备、触发条件、重试、期限 | 超时只用 timeout；部分输出后禁止透明重试，全部尝试耗尽后失败；排队属于平台 |
 | 运行时 | runtime 全运行预算 | Hook 继续用已有 hooks/plugins |
 | 上下文 | 组装、预算、去重、冲突与压缩 | 直接选择已有 memory/rag 来源，不重复检索系统；补清来源失败及条目标记规则 |
 | 观测 | profile、trace/trajectory/metrics/logs、附加审计事件 | 基础设施、存储期限和平台审计基线不由 Agent 控制 |
@@ -16,8 +16,11 @@
 | 沙箱 | 提供者、模板、资源/网络/文件/端口与单次限制 | 每日配额与凭据后端归平台 |
 | 护栏 | filters/filter_policy 与已有 policies | 规则通过普通 Plugin 分发；去掉独立 policy-package 与重复导入入口；内部流式参数放 filters[].config |
 | 身份 | identity.profile/permissions.require | 不随 Plugin 或 exports 传播，不配置 IAM 人员授权 |
-| 评测 | dataset/evaluators/gates，增加重复评测、评分超时/汇总和 token 门槛 | 删除并行 benchmark/metrics/correctness 评分体系，不强制评测定义注册 |
+| 评测 | dataset/evaluators/gates，增加重复评测、评分超时/汇总和 token 门槛 | 删除并行评分体系；不强制定义注册，也不在 Agent 中配置自动触发 |
 | 版本对比 | 可选 experiments.variants/metrics | 同一评测集比较，后置分组、显著性、发布编排及强制单因素限制 |
+
+不把固定行为做成选择字段：部分输出后的失败规则和入口压缩处理工具结果的范围
+直接写入契约，删除只能取一个值的 on_partial_response/apply_to。
 
 ## 可插拔仍须明确的接入约定
 

@@ -157,19 +157,6 @@ def normalize_models(
             seen.add(candidate["name"])
             candidate["modelParams"] = {**candidate.get("modelParams", {}), **params}
             candidates.append(candidate)
-        retry = routing.get("retry", {})
-        if "timeout" in retry and "timeoutMs" in retry:
-            report.error(
-                "E_MODEL_ROUTING_CONFLICT",
-                prefix + "model.routing.retry",
-                "use timeout or timeoutMs, not both",
-            )
-        if retry.get("onExhausted") == "queue" and not retry.get("queue"):
-            report.error(
-                "E_MODEL_QUEUE",
-                prefix + "model.routing.retry",
-                "queue exhaustion policy requires a queue reference",
-            )
         required = set(routing.get("capabilityFilter", {}).get("require", []))
     # Catalog is supplied by the caller/platform, never self-certified by agent.yaml.
     for candidate in candidates + [
