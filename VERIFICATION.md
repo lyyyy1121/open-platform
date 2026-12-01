@@ -5,7 +5,7 @@
 > 和 `CONTRACT_GAPS.md` 为准。回环/模拟测试不代表真实厂商 CLI 联调；缺失后端
 > 的配置会被真实运行拒绝，构建仅输出预览。
 
-本文档记录 `agent-spec` v0.1 对 **Claude Code、OpenAI Codex、Pi、DeepSeek Harness** 四个底座的适配映射关系、插件版本兼容机制及实测验证结果。
+本文档记录 `agent-spec` v0.1 对 **Claude Code、OpenAI Codex、Pi、DeepSeek Harness** 四个底座的配置映射与历史检查记录。历史版本检测、文件生成和模拟检查不构成当前版本的真实运行认证。
 
 ---
 
@@ -29,16 +29,18 @@
 ## 二、关键工程边界验证结论
 
 1. **`guardrails` 与 `hooks.json` 独立实现**：
-   DeepSeek Harness 的 `hooks-claude-code` 在配置异常或脚本报错时默认记录日志并继续放行（Fail-Open），且忽略 `PreToolUse.updatedInput` 参数修改；同时不同底座的命令工具名称不同（`Bash`、`shell`、`bash`）。因此 `hooks` 仅用于承载普通自动化脚本，安全策略统一回调宿主进程内的 `GuardrailEngine` 执行（在 `request` 和 `tool_call` 阶段强制 Fail-Closed 并统一映射工具别名）。
+   不同 Hook 桥接的失败策略、参数重写能力和工具名称可能不同。因此生成 Hook 回调配置不能证明所有原生工具都已被强制拦截。平台 `GuardrailEngine` 只能保证实际经过其检查路径的调用；无法验证目标的完整拦截链路时，执行准入必须拒绝受保护的真实运行，不能用普通 Hook 替代强制护栏。
 2. **原生插件包的兼容边界**：
-   - 包含 `SKILL.md`、`mcp.json`、`hooks.json` 的声明式插件包可通过 `build-plugin` 在 Claude Code、Codex 与 DeepSeek Harness 之间直接转换打包；
+   - `build-plugin` 只能转换目标明确支持的公共能力子集。文件同名、Hook 事件同名都不保证协议等价；原生厂商扩展也不自动具备跨底座兼容性。遇到不能保留的必需能力应拒绝导出；
    - 包含宿主内存 API 代码的原生扩展（如调用 `pi.registerTool` 的 Pi TypeScript 扩展、或直接操作 `Cordis ctx` 的 `@deepseek-ai/*` 代码包）绑定特定底座，跨底座挂载时若未显式配置 `on_mismatch: skip`，编译器直接阻断报错。
 3. **保持前缀 KV Cache 稳定**：
    自动注入模式下的 `memory` 与 `rag` 仅在每轮用户输入边界追加，不在底座内部多步工具循环中改写历史消息前缀；循环过程中的补充检索统一通过 MCP 工具按需拉取。
 
 ---
 
-## 三、实测验证记录
+## 三、历史检查记录（不代表当前真实运行认证）
+
+以下保留原有版本与检查记录；没有对应当前提交的真实 CLI 结果时，不可据此声称当前配置已可运行。
 
 1. **本机底座与插件版本联动预检（`agentspec doctor`）**：
    实测自动识别本机 `claude`（`2.1.332`）、`codex`（`0.166.0`）、`pi`（`0.84.1`）与 `deepseek-harness`（`0.1.6-alpha.2`），并与插件清单及 `package.json -> engines.dsh` 的 SemVer 区间完成比对。
