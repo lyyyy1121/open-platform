@@ -204,7 +204,7 @@ class SpecCompiler:
         fields = {"tools": package.tools, "mcp": package.mcp_servers, "memory": package.memory,
                   "rag": package.rag, "guardrails": package.guardrails, "agents": list(package.agents)}
         fields.update(package.platform_facets)
-        if package.hooks:
+        if package.hooks and package.hook_dialect == "portable":
             fields["hooks"] = {"events": package.hooks}
         for name, value in fields.items():
             if value is not None:
@@ -284,6 +284,8 @@ class SpecCompiler:
 
             if pkg.root_dir is None:
                 unimplemented_controls.append(f"plugins.{pkg.plugin_id}.resolution")
+            if pkg.hooks and pkg.hook_dialect != "portable":
+                unimplemented_controls.append(f"plugins.{pkg.plugin_id}.native_hooks")
             if isinstance(pm, dict) and pm.get("integrity"):
                 unimplemented_controls.append(f"plugins.{pkg.plugin_id}.integrity")
             active_plugins.append(pkg)

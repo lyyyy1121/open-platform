@@ -138,6 +138,8 @@ class LoadedPluginPackage:
     on_partial_match: str = "warn_degrade"
     override: bool = False
     platform_facets: dict[str, Any] = field(default_factory=dict)
+    # Internal provenance, not a new Agent YAML field.
+    hook_dialect: str = "portable"
 
 
 @dataclass(frozen=True)

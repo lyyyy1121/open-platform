@@ -91,8 +91,8 @@ x-harness:     { ... }           # 目标底座专属透传配置
 ## 4. 关键机制说明
 
 ### 4.1 `memory` 与 `rag` 的可插拔接入方式
-由于外部 CLI/SDK 底座（如 Claude Code、Codex）不在宿主内存里暴露内部多步推理过程，`memory` 与 `rag` 后端插件统一通过两种标准方式接入任意底座：
-- **回合前注入与回合后提取（`auto_inject` / `passive`）**：发给底座前检索相关记忆或知识片段，使用 `<untrusted_memory>` / `<untrusted_knowledge>` 标签包裹后追加到当轮输入；回合结束后异步提取新记忆入库（不在多步工具循环中途改写历史前缀，保持大模型 KV Cache 命中）。
+由于外部 CLI/SDK 底座（如 Claude Code、Codex）不在宿主内存里暴露内部多步推理过程，`memory` 与 `rag` 定义以下两种接入方式。只有目标底座提供相应的输入注入或工具接入能力，且满足身份、作用域和失败语义时才能使用；这不是已支持任意底座的承诺：
+- **回合前注入与回合后提取（`auto_inject` / `passive`）**：发给底座前检索相关记忆或知识片段，使用 `<untrusted_memory>` / `<untrusted_knowledge>` 标签包裹后追加到当轮输入；回合结束后的提取与入库由所选实现承担，写入必须满足 write_policy；后台提取尚未实现，不能报告为已持久化（不在多步工具循环中途改写历史前缀，保持大模型 KV Cache 命中）。
 - **MCP 工具按需调用（`agentic`）**：由本地桥接服务自动将所选 `MemoryProvider` / `RagProvider` 暴露为 `memory_recall`、`memory_store`、`knowledge_search`、`knowledge_read` 标准工具，供模型在多步推理中途随时调用。
 
 ### 4.2 插件版本兼容与失配处理
@@ -275,9 +275,11 @@ model.routing.retry 针对模型请求；不得把二者简单相乘造成无界
 
 沿用 `hooks` 原有事件命令列表、hooks.json 路径和 `plugins` 分发机制。通过
 `plugins[].select.hooks: [Stop]` 选择插件贡献的事件，不再引入 runtime.hooks 或
-hooks.packages 第二套导入机制。事件仍为 SessionStart、UserPromptSubmit、PreToolUse、
+hooks.packages 第二套导入机制。公共内联事件限定为 SessionStart、UserPromptSubmit、PreToolUse、
 PostToolUse、Stop、SubagentStart、SubagentStop。Stop 表示一次响应结束，不代表
 持久会话被销毁，不另造含义不明的 session.end。
+导入的原生 Hook 保留来源协议，不套用公共事件枚举；允许读取原生事件不代表
+已校验它的厂商语义或可跨底座运行。尚未验证的原生 Hook 只能用于配置预览。
 Hook 修改输入后须复核护栏；Hook 不得将拒绝或待审批改为放行。
 
 ### 5.3 context：统一组装，不重复检索系统
@@ -515,3 +517,8 @@ validate --strict 检查字段、插件参数和依赖、能力合并、内部�
 
 未实现的运行契约由 --execution/run/build 明确报告；普通运行不要求离线评测
 后端。后续实现满足相应契约后才解除准入限制，不能静默降级。
+
+## 7. 插槽行为与能力接入边界
+
+[SLOT_CONTRACTS.md](SLOT_CONTRACTS.md) 补充各类能力的输入、输出、执行时机、失败语义和职责归属。
+它复用第 5、6 节的字段、组合与失败规则，不新增顶层字段、通用实现引用或后端接口。
