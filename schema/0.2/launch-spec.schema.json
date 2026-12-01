@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/0.2/launch-spec.schema.json",
+  "title": "LaunchSpec \u2014 SPEC 13.7; level-dependent checks require descriptor",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "const": "0.2"
+    },
+    "kind": {
+      "const": "LaunchSpec"
+    },
+    "interactive": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "headless": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "prompt": {
+          "enum": [
+            "argument",
+            "stdin"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "prompt"
+      ]
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "protocol",
+        "command"
+      ]
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "credential": {
+                "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Name"
+              }
+            },
+            "required": [
+              "credential"
+            ]
+          }
+        ]
+      }
+    },
+    "credentials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Name"
+          },
+          "injection": {
+            "enum": [
+              "env",
+              "header",
+              "store"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name",
+          "injection",
+          "target"
+        ]
+      }
+    },
+    "sandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enforced_by": {
+          "enum": [
+            "harness",
+            "launcher"
+          ]
+        },
+        "policy": {
+          "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/SandboxPolicy"
+        }
+      },
+      "required": [
+        "enforced_by",
+        "policy"
+      ]
+    },
+    "session_log": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Strings"
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "paths",
+        "format"
+      ]
+    },
+    "extensions": {
+      "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Extensions"
+    }
+  },
+  "required": [
+    "spec_version",
+    "kind"
+  ]
+}

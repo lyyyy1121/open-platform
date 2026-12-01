@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/0.2/report-item.schema.json",
+  "title": "\u5904\u7406\u7ed3\u679c\u6761\u76ee \u2014 SPEC 14.3",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "subject": {
+      "type": "string",
+      "pattern": "^(?:#(?:/(?:[^~/]|~[01])*)*|plugin:[^#]+#[^/]+/.+)$"
+    },
+    "outcome": {
+      "enum": [
+        "applied",
+        "degraded",
+        "skipped"
+      ]
+    },
+    "enforcement": {
+      "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Enforcement"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "subject",
+    "outcome"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "not": {
+              "const": "applied"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "subject": {
+            "pattern": "^#/(credentials|permissions|guardrails|sandbox)(/|$)"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "enforcement"
+        ]
+      }
+    }
+  ]
+}
