@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/0.2/plugin-reference.schema.json",
+  "title": "Plugin reference \u2014 SPEC 8.3",
+  "oneOf": [
+    {
+      "type": "string",
+      "minLength": 1
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Version"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "with": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "ref"
+      ]
+    }
+  ]
+}

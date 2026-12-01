@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/0.2/plugin-extension.schema.json",
+  "title": "dev.agent-spec manifest extension \u2014 SPEC 8.2; not a whole package schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "const": "0.2"
+    },
+    "config": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Name"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "default": {},
+          "sensitive": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "string"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "default": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "number"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "default": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "boolean"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "default": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "native": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Name"
+          },
+          "version": {
+            "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/VersionRange"
+          },
+          "essential": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "interface",
+                "tool_interception",
+                "tools",
+                "commands",
+                "model_request"
+              ]
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "harness"
+        ]
+      }
+    },
+    "compatibility": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/Name"
+          },
+          "version": {
+            "$ref": "https://agent-spec.dev/schemas/0.2/common.schema.json#/$defs/VersionRange"
+          }
+        },
+        "required": [
+          "harness",
+          "version"
+        ]
+      }
+    },
+    "provides": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "memory",
+          "rag"
+        ]
+      },
+      "uniqueItems": true
+    }
+  },
+  "required": []
+}
