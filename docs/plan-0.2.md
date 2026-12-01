@@ -1,4 +1,4 @@
-# 0.2 实现设计与计划
+# 0.2.0 实现设计与计划
 
 本文件是交给实现方的任务说明。规范见 `SPEC.md`（0.2.0 草案），本文件说明怎样把它实现出来。
 
@@ -51,7 +51,7 @@ adapters/
   common/              适配器共用的库
   claude_code/  codex/  pi/  deepseek_harness/
 conformance/           一致性套件
-examples/              0.2 的样例
+examples/              0.2.0 的样例
 ```
 
 `agentspec/bridge.py`、`runtime.py`、`guardrails.py`、`trajectory.py`、`plugin_packager.py`、`registry.py`、`compiler.py`、`loader.py`、`adapters/` 和 `validator/` 在对应的新模块可用后删除，不保留兼容层。
@@ -121,7 +121,7 @@ WP1、WP2 和 WP7 的框架不依赖验证结果，可以立即开始。
 
 ### WP1 模式
 
-交付：`schema/0.2/` 下 `SPEC.md` 表 4.3 所列八类文档的模式，以及子代理定义前置数据、钩子声明、插件清单扩展字段的模式；`schema/vendor/` 下 Agent Plugins 1.0.0 的 `plugin` 和 `mcp` 模式原样副本。删除 0.1 的模式文件。
+交付：`schema/0.2/` 下 `SPEC.md` 表 4.3 所列八类文档的模式，以及子代理定义前置数据、钩子声明、插件清单扩展字段的模式；`schema/vendor/` 下 Agent Plugins 1.0.0 的 `plugin` 和 `mcp` 模式原样副本。删除 0.1.0 的模式文件。
 
 验收：附录 E 的三个示例通过校验；为表 1 至表 34 中每个"必备"字段和每个枚举各写一个反例，全部被拒绝；所有模式自身通过 Draft 2020-12 的元校验。
 
@@ -179,9 +179,9 @@ WP1、WP2 和 WP7 的框架不依赖验证结果，可以立即开始。
 
 ### WP9 样例与文档
 
-交付：把 `examples/` 改为 0.2；重写 `IMPLEMENTATION.md` 和 `README.md`；新增 `docs/decisions.md`，记录附录 D 以外的实现决定；删除 3.1 所列的旧代码。
+交付：把 `examples/` 改为 0.2.0；重写 `IMPLEMENTATION.md` 和 `README.md`；新增 `docs/decisions.md`，记录附录 D 以外的实现决定；删除 3.1 所列的旧代码。
 
-验收：`examples/` 下每个智能体定义通过 `validate`，并能在其声明的 harness 上 `build`；仓库中不再有 0.1 的代码和模式。
+验收：`examples/` 下每个智能体定义通过 `validate`，并能在其声明的 harness 上 `build`；仓库中不再有 0.1.0 的代码和模式。
 
 ## 5 交接时请先读
 
@@ -189,4 +189,4 @@ WP1、WP2 和 WP7 的框架不依赖验证结果，可以立即开始。
 2. `verification/PLAN.md` 和 `verification/results/`（如已有结果）。
 3. 本文件。
 
-现有 `agentspec/` 的代码可以参考，但它实现的是 0.1，其中关于各 harness 的写法未经验证，不要当作事实沿用。
+现有 `agentspec/` 的代码可以参考，但它实现的是 0.1.0，其中关于各 harness 的写法未经验证，不要当作事实沿用。

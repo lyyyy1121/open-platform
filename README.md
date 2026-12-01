@@ -9,9 +9,9 @@ Composable Agent Specification
 | 部分 | 版本 | 说明 |
 |---|---|---|
 | 规范 `SPEC.md` | 0.2.0 草案 | 当前有效文本，技术内容尚未经一致性测试验证 |
-| 模式 `schema/` | 0.1.0 | 待按 0.2 更新 |
-| 参考实现 `agentspec/` | 0.1.0 | 待按 0.2 重写；其构建产物未在真实 harness 上验证 |
-| 样例 `examples/` | 0.1.0 | 待按 0.2 更新 |
+| 模式 `schema/` | 0.1.0 | 待按 0.2.0 更新 |
+| 参考实现 `agentspec/` | 0.1.0 | 待按 0.2.0 重写；其构建产物未在真实 harness 上验证 |
+| 样例 `examples/` | 0.1.0 | 待按 0.2.0 更新 |
 
 `IMPLEMENTATION.md` 和 `VERIFICATION.md` 描述的是 0.1.0，将随实现一并替换。
 
@@ -31,6 +31,8 @@ Composable Agent Specification
 规范不规定 harness 内部的推理循环、应用程序调用运行中智能体的传输协议，以及模型服务的接口。技能、MCP 服务配置、插件包和轨迹的格式引用既有规范：Agent Skills、Model Context Protocol、Agent Plugins 1.0.0、ATIF v1.8。
 
 ## 示例
+
+文档中的 `spec_version` 只含主版本号和次版本号（规范 17.1.3），因此写作 `"0.2"`。
 
 ```yaml
 spec_version: "0.2"
@@ -55,7 +57,7 @@ permissions:
 | 文件 | 内容 |
 |---|---|
 | [`SPEC.md`](SPEC.md) | 规范正文，含修订记录和符合性要求清单 |
-| [`docs/plan-0.2.md`](docs/plan-0.2.md) | 0.2 的实现设计与工作计划 |
+| [`docs/plan-0.2.md`](docs/plan-0.2.md) | 0.2.0 的实现设计与工作计划 |
 | [`verification/PLAN.md`](verification/PLAN.md) | 在真实 harness 上验证规范假设的方案 |
 
 ## 仓库结构
@@ -81,4 +83,4 @@ PYTHONPATH=. uv run --no-project --with pyyaml --with jsonschema --with referenc
 
 ## 许可
 
-Apache-2.0（见 `pyproject.toml`）。仓库中尚无 `LICENSE` 文件。
+Apache-2.0，见 [`LICENSE`](LICENSE)。
