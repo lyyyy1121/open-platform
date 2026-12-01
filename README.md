@@ -1,58 +1,84 @@
-# agent-spec — 跨 Harness 可组装智能体规范与适配实现（v0.1）
+# 可组装智能体规范
 
-一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 通过配置生成与本地 MCP/Hook 运行时桥接，可同时适配 **Claude Code、Codex、Pi、DeepSeek Harness** 等不同智能体运行环境。
+Composable Agent Specification
 
-## 目录结构
+一种与执行框架（harness）无关的智能体定义格式，以及配套的插件来源、兼容性记录、安全声明、适配器接口、轨迹与评测格式。
 
-```text
-agent-spec/
-├── SPEC.md                          # 规范定义文档 (v0.1)
-├── IMPLEMENTATION.md                # 编译器、运行时桥接服务与多底座 Adapter 架构设计
-├── VERIFICATION.md                  # Claude Code / Codex / Pi / DeepSeek Harness 适配与兼容性验证文档
-├── pyproject.toml                   # Python 包配置与 `agentspec` CLI 入口
-├── schema/                          # Draft 2020-12 JSON Schemas (v0.1)
-│   ├── agent-spec.schema.json       # 顶层智能体配置规范
-│   ├── plugin.schema.json           # 插件包清单规范 (兼容 Agent Plugins 1.1.0 + 参数声明 + 版本兼容约束)
-│   ├── skill.schema.json            # Agent Skills 技能与斜杠命令规范 (SKILL.md)
-│   ├── mcp.schema.json              # MCP 服务配置规范 (stdio / streamable-http / sse)
-│   ├── function-tool.schema.json    # OpenAI Function-Calling 工具规范
-│   └── trajectory.schema.json       # ATIF v1.8 运行轨迹规范
-├── agentspec/                       # 校验编译器、插件转换器、本地桥接服务与各 Harness Adapter
-│   ├── diagnostics.py               # 配置校验错误、插件版本不兼容提示与 SemVer 版本范围匹配
-│   ├── loader.py / compiler.py      # 多格式插件包读取与配置校验编译
-│   ├── plugin_packager.py           # 按 Harness 筛选兼容插件目录 & 跨生态插件包转换导出
-│   ├── guardrails.py / bridge.py    # 策略规则执行引擎与本地 MCP + Hook 回调服务
-│   ├── trajectory.py / runtime.py   # ATIF v1.8 轨迹记录与运行调度
-│   └── adapters/                    # claude_code.py · codex.py · pi.py · deepseek.py
-├── examples/
-│   ├── plugins/git-safety-mod/      # 通用与增强混合插件包示例
-│   ├── plugins/pi-ast-tools/        # Pi 专属扩展插件包示例
-│   ├── code-guardian/               # 同时支持生成四个 Harness 原生配置的样例
-│   └── research-agent/              # 含多模型、Memory、RAG 与跨底座评测配置的样例
-└── tests/
-    └── test_validator.py            # Schema 校验、兼容性检查、插件跨生态打包与运行闭环测试
+## 状态
+
+| 部分 | 版本 | 说明 |
+|---|---|---|
+| 规范 `SPEC.md` | 0.2.0 草案 | 当前有效文本，技术内容尚未经一致性测试验证 |
+| 模式 `schema/` | 0.1.0 | 待按 0.2 更新 |
+| 参考实现 `agentspec/` | 0.1.0 | 待按 0.2 重写；其构建产物未在真实 harness 上验证 |
+| 样例 `examples/` | 0.1.0 | 待按 0.2 更新 |
+
+`IMPLEMENTATION.md` 和 `VERIFICATION.md` 描述的是 0.1.0，将随实现一并替换。
+
+## 范围
+
+规范规定：
+
+- 智能体定义文件 `agent.yaml` 的结构与语义；
+- 组件的分类及合并规则；
+- 插件的引用、来源和来源索引；
+- 插件与 harness 之间的兼容性记录；
+- 凭证、权限与隔离的声明；
+- harness 适配器的接口；
+- 构建报告、运行轨迹与评测文档的格式；
+- 符合性要求。
+
+规范不规定 harness 内部的推理循环、应用程序调用运行中智能体的传输协议，以及模型服务的接口。技能、MCP 服务配置、插件包和轨迹的格式引用既有规范：Agent Skills、Model Context Protocol、Agent Plugins 1.0.0、ATIF v1.8。
+
+## 示例
+
+```yaml
+spec_version: "0.2"
+name: code-reviewer
+harness:
+  base: claude-code
+instructions_file: AGENTS.md
+sources:
+  official:
+    type: claude-marketplace
+    url: https://github.com/example-org/plugins
+plugins:
+  - ref: commit-commands@official
+    version: 1.2.0
+permissions:
+  ask: [shell]
+  deny: [web_search]
 ```
 
-## 常用命令
+## 文档
 
-依赖：`pyyaml`、`jsonschema`、`referencing`（Python >= 3.11）：
+| 文件 | 内容 |
+|---|---|
+| [`SPEC.md`](SPEC.md) | 规范正文，含修订记录和符合性要求清单 |
+| [`docs/plan-0.2.md`](docs/plan-0.2.md) | 0.2 的实现设计与工作计划 |
+| [`verification/PLAN.md`](verification/PLAN.md) | 在真实 harness 上验证规范假设的方案 |
+
+## 仓库结构
+
+```
+SPEC.md          规范
+schema/          各类文档的 JSON Schema
+agentspec/       参考实现
+examples/        样例
+tests/           参考实现的测试
+docs/            设计与计划
+verification/    验证方案与结果
+```
+
+## 运行 0.1.0 参考实现的测试
+
+需要 Python 3.11 及以上和 `uv`：
 
 ```bash
-# 1. 校验 agent.yaml（Schema 结构、插件参数、引用完整性与目标 Harness 兼容性）
-PYTHONPATH=. python3 -m agentspec validate --strict examples/code-guardian/agent.yaml
-
-# 2. 检查本机已安装的 claude / codex / pi / dsh 版本，并核对是否满足插件版本要求
-PYTHONPATH=. python3 -m agentspec doctor examples/code-guardian/agent.yaml
-
-# 3. 按选定的 Harness 与版本号筛选可用的兼容插件（供平台前后端联动调用）
-PYTHONPATH=. python3 -m agentspec list-plugins examples/plugins --harness claude-code --harness-version 2.1.332
-
-# 4. 将插件一键打包转换为 Claude Code (.claude-plugin)、Codex 或 DeepSeek Harness 格式
-PYTHONPATH=. python3 -m agentspec build-plugin examples/plugins/git-safety-mod --target all --out /tmp/exported-plugins
-
-# 5. 将同一份 agent.yaml 生成四个目标 Harness 的原生可运行目录
-PYTHONPATH=. python3 -m agentspec build examples/code-guardian/agent.yaml --target all --out /tmp/agentspec-out
-
-# 6. 运行回归测试
-PYTHONPATH=. python3 -m unittest discover -s tests -v
+PYTHONPATH=. uv run --no-project --with pyyaml --with jsonschema --with referencing \
+  python -m unittest discover -s tests
 ```
+
+## 许可
+
+Apache-2.0（见 `pyproject.toml`）。仓库中尚无 `LICENSE` 文件。
