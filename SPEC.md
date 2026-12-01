@@ -67,7 +67,6 @@ skills:        [ ... ]           # SKILL.md 目录路径或内联对象
 mcp:           { ... }           # MCP 服务表
 tools:         { ... }           # builtins / functions / agents（子 Agent 调用白名单）
 hooks:         { ... }           # 本地命令钩子配置（hooks.json）
-runtime:       { ... }           # 整次运行的时长、轮次、工具调用、token 与费用预算
 agents:        [ ... ]           # 子 Agent 定义（独立目录路径或内联对象，默认隔离不继承父工具）
 
 # 4. 可插拔记忆与知识检索
@@ -219,7 +218,7 @@ Agent YAML 描述行为、能力需求与逻辑资源引用。部署连接、人
 | 方面 | Agent 的位置与职责 |
 |---|---|
 | 模型参数/路由 | model.modelParams/routing，复用 models |
-| 运行时/Hook | runtime 全运行预算；hooks/plugins 现有事件与分发 |
+| Hook | hooks/plugins 现有事件与分发，不设置 runtime 顶层块 |
 | 上下文 | context 组装已配置的 memory/rag 结果；检索实现仍由 rag.provider 选择 |
 | 观测 | telemetry 观测需求、配置 profile 引用、附加审计事件 |
 | 记忆 | memory.provider/store、Agent 读写策略；开发者管理授权在平台 |
@@ -255,7 +254,7 @@ JSON Schema，不是某一家 API 的包装对象；`extra` 仅放提供者专�
 | `primary` | 必填，命名模型键或 `provider/model`；存在 model.name 时须指向同一实际模型 |
 | `fallback[]` | `{model, when}`；when 为 upstream_error / timeout / rate_limited / context_overflow；顺序尝试，不允许重复目标 |
 | `retry` | maxAttempts 含第一次调用，默认 2；timeout 默认 30s；backoff 默认 1s；所有候选与重试耗尽后失败，不在 Agent 中配置排队 |
-| `total_timeout` | 整次模型请求连同重试/降级的期限；还受 runtime.max_duration 剩余时间限制 |
+| `total_timeout` | 整次模型请求连同重试/降级的期限 |
 | `capabilityFilter.require` | 所有路由候选均须满足；不要求无关的评测模型具有相同能力 |
 
 已经输出内容或发生工具副作用后禁止透明重试，这是固定执行约束，不设开关。
@@ -266,12 +265,10 @@ JSON Schema，不是某一家 API 的包装对象；`extra` 仅放提供者专�
 `model.routing` 与旧 `fallback_models` 不能同写。`harness.retry` 针对底座进程，
 model.routing.retry 针对模型请求；不得把二者简单相乘造成无界重试。
 
-### 5.2 runtime 与 hooks
+### 5.2 hooks：生命周期事件与自动化
 
-`runtime` 支持 `max_duration`、`max_turns`、`max_tool_calls`、`max_tokens`、
-`max_cost: {amount, currency: USD}`，作用域是一次 run，包含其重试和委派消耗。
-它与单个 CLI 子进程的 `harness.timeout` 不同，最先耗尽的限制终止相关工作。
-计费/token 预算是接入层的准入与结算要求，不宣称可以在未知计费模型上精确硬中断。
+使用已有的复数 `hooks` 字段，不新增 `hook` 别名或 `runtime` 顶层块。
+整次运行的预算配置暂不纳入本次规格；Hook 只描述事件自动化，不承载运行预算。
 
 沿用 `hooks` 原有事件命令列表、hooks.json 路径和 `plugins` 分发机制。通过
 `plugins[].select.hooks: [Stop]` 选择插件贡献的事件，不再引入 runtime.hooks 或
@@ -366,8 +363,8 @@ rag.provider/config/sources 和 reranker 字符串保持原有格式。不同提
 | credential_proxy | 保留 host/scheme 等，cred_id 引用平台凭据；与旧 from_env 二选一，不读取秘密 |
 
 原 type/write_paths/container_image 等继续兼容；type:none 不能携带隔离配置。
-network 与旧 allow_network/egress_rules 互斥。总运行时长统一在 runtime.max_duration；
-每日命令/CPU 配额、资源档供给、实际地址检查和端口鉴权属于平台，不放进 Agent。
+network 与旧 allow_network/egress_rules 互斥。整次运行预算、每日命令/CPU 配额、
+资源档供给、实际地址检查和端口鉴权由平台管理，本次不增加 Agent 配置字段。
 省略局部限制不表示无限，实际执行同时受平台上限约束。
 
 ### 5.7 guardrails：过滤策略与规则复用
@@ -498,12 +495,12 @@ exports 声明哪些能力可导出；制品生成与发布另行实现，不能
 |---|---|
 | 命名集合 | models 按名称合并，已有 tools/mcp/skills 沿用名称规则；重复须显式 override，@self 最后覆盖 |
 | 过滤器集合 | 优先按实例 name，否则按 filter_id+stage_scope 合并；跨包重复须 override，单包内重复报错 |
-| 单例策略块 | model/runtime/context/telemetry/sandbox/eval、memory/rag 和 filter_policy 整块替换，不猜测深合并 |
+| 单例策略块 | model/context/telemetry/sandbox/eval、memory/rag 和 filter_policy 整块替换，不猜测深合并 |
 | Hook | 沿用已有事件列表追加，不造第二套注册体系 |
 | 安全和身份 | 包内 guardrails 随选择保留；identity 不属于插件；插件不能扩大平台授权 |
 | 文件资源 | 按所属 Agent、Plugin 或制品清单根解析，拒绝越界，不读取实际秘密 |
 
-select/exports 对 model/models/runtime/context/telemetry/sandbox/eval 使用布尔选择，
+select/exports 对 model/models/context/telemetry/sandbox/eval 使用布尔选择，
 对具名组件使用现有列表。选择不自动补回未选依赖；缺少模型或 context 来源时报错。
 导出目标无法承载新契约时拒绝，不能悄悄丢字段。Agent exports 到制品生成及发布
 仍未实现；未来打包器必须同时处理所选能力的文件资源、依赖和环境配置。

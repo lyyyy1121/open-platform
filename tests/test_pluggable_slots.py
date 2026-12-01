@@ -97,7 +97,6 @@ class PluggableSlotTests(unittest.TestCase):
         self.make_plugin(
             "capabilities",
             config_schema={"limit": {"type": "integer", "required": True}},
-            runtime={"max_tool_calls": "${config.limit}"},
             context={"assembly": {"budget": 1000}},
             memory={
                 "provider": "custom:memory",
@@ -109,14 +108,13 @@ class PluggableSlotTests(unittest.TestCase):
                 {
                     "ref": "./capabilities",
                     "with": {"limit": 5},
-                    "select": {"memory": True, "runtime": True},
+                    "select": {"memory": True},
                 }
             ]
         )
         self.assertEqual(
             plan.memory, {"provider": "custom:memory", "config": {"limit": 5}}
         )
-        self.assertEqual(plan.runtime, {"max_tool_calls": 5})
         self.assertEqual(plan.context, {})
 
     def test_no_second_generic_reference_or_catalog_language(self):

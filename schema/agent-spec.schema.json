@@ -25,7 +25,6 @@
     "license": { "type": "string" },
     "author": { "$ref": "https://agent-spec.dev/schemas/plugin.schema.json#/$defs/Author" },
 
-    "runtime": {"$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Runtime"},
 
     "context": {"$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Context"},
 
@@ -509,9 +508,6 @@
           "type": "boolean"
         },
         "models": {
-          "type": "boolean"
-        },
-        "runtime": {
           "type": "boolean"
         },
         "context": {

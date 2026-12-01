@@ -153,45 +153,6 @@
         "primary"
       ]
     },
-    "Runtime": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "max_duration": {
-          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
-        },
-        "max_turns": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "max_tool_calls": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "max_tokens": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "max_cost": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "amount": {
-              "type": "number",
-              "minimum": 0
-            },
-            "currency": {
-              "const": "USD"
-            }
-          },
-          "required": [
-            "amount",
-            "currency"
-          ]
-        }
-      },
-      "minProperties": 1
-    },
     "ContextSource": {
       "type": "object",
       "additionalProperties": false,

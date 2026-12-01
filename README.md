@@ -2,9 +2,8 @@
 
 一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 可为 **Claude Code、Codex、Pi、DeepSeek Harness** 等目标生成配置；能否运行取决于所选能力的实现、目标版本与执行准入，不承诺所有字段跨底座等价。
 
-在已合入的 0.1 上增量补齐 11 个方面的声明：模型参数、模型路由、运行预算与
-Hook、上下文、观测审计、记忆库、沙箱、内容护栏、权限需求、评测及离线版本对比。
-新增顶层 `runtime`、`context`、`telemetry`、`identity`；已有的 `hooks`、
+在已合入的 0.1 上增量补齐 11 个方面的声明：模型参数、模型路由、Hook、上下文、观测审计、记忆库、沙箱、内容护栏、权限需求、评测及离线版本对比。
+新增顶层 `context`、`telemetry`、`identity`；已有的 `hooks`、
 `memory`、`sandbox`、`guardrails`、`eval` 直接扩展，避免重复插槽。
 完整字段与兼容关系见 [SPEC.md 第 5 节](SPEC.md#5-平台能力增量契约)，
 可校验示例见 [research-agent](examples/research-agent/agent.yaml)。

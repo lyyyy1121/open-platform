@@ -213,14 +213,6 @@ hooks:
     - hooks:
       - type: command
         command: python -c "print('response complete')"
-runtime:
-  max_duration: 5m
-  max_turns: 10
-  max_tool_calls: 30
-  max_tokens: 30000
-  max_cost:
-    amount: 2
-    currency: USD
 context:
   sources:
   - name: memory

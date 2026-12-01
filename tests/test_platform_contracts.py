@@ -183,22 +183,22 @@ class PlatformContractTests(unittest.TestCase):
         bad["retry"]["timeoutMs"] = 5000
         self.invalid("E_SCHEMA_INVALID", models=models, model={"routing": bad})
 
-    def test_runtime_budgets_and_existing_hook_slot(self):
+    def test_existing_hooks_slot_replaces_runtime_top_level(self):
         plan = self.valid(
-            runtime={"max_duration": "5m", "max_tool_calls": 20},
             hooks={
                 "events": {
                     "Stop": [{"hooks": [{"type": "command", "command": "echo done"}]}]
                 }
             },
         )
-        self.assertEqual(plan.runtime["max_duration"], "5m")
         self.assertIn("Stop", plan.hooks_events)
         self.invalid(
             runtime={"hooks": []}
         )  # reuse hooks, never a parallel hook language
-        self.invalid("E_DURATION", runtime={"max_duration": "0s"})
-        self.invalid(runtime={"max_duration": "five minutes"})
+        self.invalid("E_SCHEMA_INVALID", runtime={"max_duration": "5m"})
+        self.invalid("E_SCHEMA_INVALID", hook={"events": {}})
+        self.invalid("E_SCHEMA_INVALID", hooks={"max_turns": 3})
+        self.invalid("E_SCHEMA_INVALID", exports={"runtime": True})
         self.invalid(hooks={"packages": [{"id": "notify", "subscribes": ["tool.pre"]}]})
         self.invalid(hooks={"packages": [{"id": "notify"}]})
 
@@ -539,7 +539,6 @@ class PlatformContractTests(unittest.TestCase):
             "version": "1",
             "config_schema": {"budget": {"type": "integer", "required": True}},
             "context": {"assembly": {"budget": "${config.budget}"}},
-            "runtime": {"max_duration": "2m"},
             "hooks": {
                 "events": {
                     "Stop": [{"hooks": [{"type": "command", "command": "echo done"}]}]
@@ -558,7 +557,6 @@ class PlatformContractTests(unittest.TestCase):
             exports={"context": True},
         )
         self.assertEqual(plan.context["assembly"]["budget"], 1000)
-        self.assertEqual(plan.runtime, {})
         self.assertIn("Stop", plan.hooks_events)
         self.assertNotIn("identity", plan.exports)
         with self.assertRaisesRegex(ValueError, "refusing to drop"):
@@ -583,14 +581,13 @@ class PlatformContractTests(unittest.TestCase):
 
     def test_declarations_survive_compilation_and_execution_remains_honest(self):
         plan = self.valid(
-            runtime={"max_turns": 3},
             context={"assembly": {"budget": 2000}},
             telemetry={"logs": {"level": "warn"}},
             identity={"profile": "viewer"},
             eval=evaluation(),
         )
         messages = "\n".join(execution_issues(plan))
-        for name in ("runtime", "context", "telemetry", "identity"):
+        for name in ("context", "telemetry", "identity"):
             self.assertIn(name, messages)
 
     def test_full_research_example_covers_all_eleven_areas(self):
@@ -603,7 +600,6 @@ class PlatformContractTests(unittest.TestCase):
             report.is_valid(strict=True), [d.to_dict() for d in report.items]
         )
         for key in (
-            "runtime",
             "context",
             "telemetry",
             "identity",
@@ -727,7 +723,7 @@ class PlatformContractTests(unittest.TestCase):
             "extensions": {
                 "dev.agent-spec": {
                     "contributes": {
-                        "runtime": {"max_turns": 5},
+                        "context": {"assembly": {"budget": 1000}},
                         "hooks": {
                             "events": {
                                 "Stop": [
@@ -745,7 +741,7 @@ class PlatformContractTests(unittest.TestCase):
         }
         (folder / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
         plan = self.valid(plugins=["./portable"])
-        self.assertEqual(plan.runtime["max_turns"], 5)
+        self.assertEqual(plan.context["assembly"]["budget"], 1000)
         self.assertIn("Stop", plan.hooks_events)
 
     def test_unprojectable_new_memory_and_filter_fields_cannot_disappear(self):

@@ -760,7 +760,7 @@ class SpecCompiler:
             trace_fidelity=caps.trace_fidelity if caps else "bridged_events",
             degradation_warnings=tuple(degradation_warnings),
             exports=exports,
-            runtime=copy.deepcopy(spec.get("runtime", {})), context=copy.deepcopy(spec.get("context", {})),
+            context=copy.deepcopy(spec.get("context", {})),
             telemetry=telemetry, identity=copy.deepcopy(spec.get("identity", {})),
             guardrail_extensions=guard_extensions,
             platform_origins={k: str(v.resolve()) if v else None for k, v in platform_roots.items()},

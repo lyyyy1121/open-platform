@@ -22,7 +22,7 @@ def execution_issues(
     plan: AgentPlan, *, memory_bound: bool = False, rag_bound: bool = False
 ) -> list[str]:
     issues = [f"{key}: execution is not implemented" for key in plan.deferred_features]
-    for key in ("runtime", "context", "identity", "guardrail_extensions"):
+    for key in ("context", "identity", "guardrail_extensions"):
         if getattr(plan, key):
             issues.append(f"{key}: declaration is preserved; platform backend is not implemented")
     if any(k != "trajectory" for k in plan.telemetry):

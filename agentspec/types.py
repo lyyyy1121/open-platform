@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 
-PLATFORM_FACETS = ("model", "models", "runtime", "context", "telemetry", "sandbox", "eval")
+PLATFORM_FACETS = ("model", "models", "context", "telemetry", "sandbox", "eval")
 
 
 @dataclass(frozen=True)
@@ -185,7 +185,6 @@ class AgentPlan:
     degradation_warnings: tuple[str, ...] = ()
     exports: dict[str, Any] = field(default_factory=dict)
     deferred_features: tuple[str, ...] = ()
-    runtime: dict[str, Any] = field(default_factory=dict)
     context: dict[str, Any] = field(default_factory=dict)
     telemetry: dict[str, Any] = field(default_factory=dict)
     identity: dict[str, Any] = field(default_factory=dict)

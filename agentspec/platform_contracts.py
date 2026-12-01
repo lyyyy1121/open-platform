@@ -285,7 +285,7 @@ def validate_platform(
             for i, item in enumerate(value):
                 walk(item, path + f"[{i}]")
 
-    for key in ("runtime", "context", "telemetry", "identity", "sandbox", "model"):
+    for key in ("context", "telemetry", "identity", "sandbox", "model"):
         walk(spec.get(key, {}), key)
     walk(guards, "guardrails")
 

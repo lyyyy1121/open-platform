@@ -9,7 +9,7 @@
 |---|---|---|
 | 模型参数 | model.modelParams 与厂商扩展 | 兼容旧参数，实际支持可用可信模型元数据补充检查 |
 | 模型路由 | 主备、触发条件、重试、期限 | 超时只用 timeout；部分输出后禁止透明重试，全部尝试耗尽后失败；排队属于平台 |
-| 运行时 | runtime 全运行预算 | Hook 继续用已有 hooks/plugins |
+| Hook | 沿用 hooks 事件与命令配置 | 通过 plugins 分发，不另设 runtime 顶层块 |
 | 上下文 | 组装、预算、去重、冲突与压缩 | 直接选择已有 memory/rag 来源，不重复检索系统；补清来源失败及条目标记规则 |
 | 观测 | profile、trace/trajectory/metrics/logs、附加审计事件 | 基础设施、存储期限和平台审计基线不由 Agent 控制 |
 | 记忆 | 原有 provider/config/读写行为，增加 store 和条目约定 | 管理授权属于平台，身份不能自报生效 |
