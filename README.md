@@ -1,6 +1,28 @@
 # agent-spec — 跨 Harness 可组装智能体规范与适配实现（v0.1）
 
-一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 通过配置生成与本地 MCP/Hook 运行时桥接，可同时适配 **Claude Code、Codex、Pi、DeepSeek Harness** 等不同智能体运行环境。
+一套与具体执行底座（Harness）解耦的智能体描述规范、配置校验编译器与多底座适配实现。一份 `agent.yaml` 可为 **Claude Code、Codex、Pi、DeepSeek Harness** 等目标生成配置；能否运行取决于所选能力的实现、目标版本与执行准入，不承诺所有字段跨底座等价。
+
+在已合入的 0.1 上增量补齐 11 个方面的声明：模型参数、模型路由、Hook、上下文、观测审计、记忆库、沙箱、内容护栏、权限需求、评测及离线版本对比。
+新增顶层 `context`、`telemetry`、`identity`；已有的 `hooks`、
+`memory`、`sandbox`、`guardrails`、`eval` 直接扩展，避免重复插槽。
+完整字段与兼容关系见 [SPEC.md 第 5 节](SPEC.md#5-平台能力增量契约)，
+可校验示例见 [research-agent](examples/research-agent/agent.yaml)。
+评测复用 dataset/evaluators/gates；规则复用普通 Plugin，不增加独立规则包协议。
+复杂统计实验和实现内部的流式处理参数不进入公共 Agent 配置。
+
+插件参数、`plugins[].select`、覆盖冲突和 Agent `exports` 也一并校验。
+新增能力块可放入插件并选择，护栏随包保留。运行身份由 Agent 创建者绑定，
+不随插件或 exports 传播；Agent 声明权限需求，平台负责实际接入与授权。
+能力选择沿用 provider 等明确字段，组合沿用 Plugin，不增加通用 ref 包装或组件目录。
+参见 [组件选择示例](examples/plugin-selection/agent.yaml) 和
+[实现边界](CONTRACT_GAPS.md)。`exports` 目前仅声明和校验导出范围，不执行发布；
+`build-plugin` 仍使用插件目录，遇到目标格式不能承载的新平台能力时明确拒绝。
+
+**规格合法不等于当前后端可执行。** `validate --strict` 检查声明和引用；增加
+`--execution` 检查当前实现是否支持这些声明。缺少沙箱、网关、Provider、提示词
+裁判等执行能力时，真实运行明确拒绝。`build` 可以生成预览目录，但会返回非零
+状态，写出 `execution-status.json` 并禁用预览启动脚本，不把未实现能力映射成较弱行为。
+模拟运行必须显式使用 `--mock-llm`，轨迹标记为 mock；它不证明真实厂商 CLI 已联调。
 
 ## 目录结构
 
@@ -12,6 +34,7 @@ agent-spec/
 ├── pyproject.toml                   # Python 包配置与 `agentspec` CLI 入口
 ├── schema/                          # Draft 2020-12 JSON Schemas (v0.1)
 │   ├── agent-spec.schema.json       # 顶层智能体配置规范
+│   ├── platform.schema.json         # 11 个方面的增量类型，复用同一编译器
 │   ├── plugin.schema.json           # 插件包清单规范 (兼容 Agent Plugins 1.1.0 + 参数声明 + 版本兼容约束)
 │   ├── skill.schema.json            # Agent Skills 技能与斜杠命令规范 (SKILL.md)
 │   ├── mcp.schema.json              # MCP 服务配置规范 (stdio / streamable-http / sse)
@@ -35,11 +58,13 @@ agent-spec/
 
 ## 常用命令
 
-依赖：`pyyaml`、`jsonschema`、`referencing`（Python >= 3.11）：
+依赖：`pyyaml`、`jsonschema`、`referencing`、`rfc3339-validator`（Python >= 3.11；`pip install -e .`）：
 
 ```bash
 # 1. 校验 agent.yaml（Schema 结构、插件参数、引用完整性与目标 Harness 兼容性）
 PYTHONPATH=. python3 -m agentspec validate --strict examples/code-guardian/agent.yaml
+PYTHONPATH=. python3 validator/agent_spec_validator.py --strict examples/research-agent/agent.yaml
+
 
 # 2. 检查本机已安装的 claude / codex / pi / dsh 版本，并核对是否满足插件版本要求
 PYTHONPATH=. python3 -m agentspec doctor examples/code-guardian/agent.yaml
@@ -50,8 +75,11 @@ PYTHONPATH=. python3 -m agentspec list-plugins examples/plugins --harness claude
 # 4. 将插件一键打包转换为 Claude Code (.claude-plugin)、Codex 或 DeepSeek Harness 格式
 PYTHONPATH=. python3 -m agentspec build-plugin examples/plugins/git-safety-mod --target all --out /tmp/exported-plugins
 
-# 5. 将同一份 agent.yaml 生成四个目标 Harness 的原生可运行目录
+# 5. 生成四个目标的配置预览；此示例含未实现契约，预期返回非零并列出限制
 PYTHONPATH=. python3 -m agentspec build examples/code-guardian/agent.yaml --target all --out /tmp/agentspec-out
+
+# 检查当前运行时的能力缺口（此完整规格示例预期报告未支持项）
+PYTHONPATH=. python3 -m agentspec validate --strict --execution examples/code-guardian/agent.yaml
 
 # 6. 运行回归测试
 PYTHONPATH=. python3 -m unittest discover -s tests -v

@@ -1,0 +1,996 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-spec.dev/schemas/platform.schema.json",
+  "title": "AgentSpec 0.1 platform contracts (declarations, not backend implementations)",
+  "$defs": {
+    "Duration": {
+      "type": "string",
+      "pattern": "^(?:[0-9]+(?:\\.[0-9]+)?)(?:ms|s|m|h|d)$"
+    },
+    "ModelParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "top_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stop": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "frequency_penalty": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2
+        },
+        "presence_penalty": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2
+        },
+        "reasoning_effort": {
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        "thinking_budget": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "response_format": {
+          "type": "object"
+        },
+        "extra": {
+          "type": "object",
+          "description": "Provider-specific parameters; validated against trusted model metadata when available."
+        }
+      }
+    },
+    "Routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "primary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fallback": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string",
+                "minLength": 1
+              },
+              "when": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "upstream_error",
+                    "timeout",
+                    "rate_limited",
+                    "context_overflow"
+                  ]
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "model",
+              "when"
+            ]
+          }
+        },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "timeout": {
+              "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+            },
+            "backoff": {
+              "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+            }
+          }
+        },
+        "total_timeout": {
+          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+        },
+        "capabilityFilter": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "require"
+          ]
+        }
+      },
+      "required": [
+        "primary"
+      ]
+    },
+    "ContextSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "memory or rag.<source-name>; selects an existing configured source without declaring another retrieval backend."
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "timeout": {
+          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A required assembly source: timeout/denial/invalid response fails assembly; a successful empty result is valid. See SPEC 5.3 for trusted metadata and exclusion rules."
+    },
+    "Context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/ContextSource"
+          }
+        },
+        "max_sensitivity": {
+          "enum": [
+            "public",
+            "internal",
+            "confidential"
+          ]
+        },
+        "assembly": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "budget": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "pattern": "^(?:100(?:\\.0+)?|[0-9]{1,2}(?:\\.[0-9]+)?)%$"
+                }
+              ]
+            },
+            "reserve_for_conversation": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "pattern": "^(?:100(?:\\.0+)?|[0-9]{1,2}(?:\\.[0-9]+)?)%$"
+                }
+              ]
+            },
+            "quotas": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:100(?:\\.0+)?|[0-9]{1,2}(?:\\.[0-9]+)?)%$"
+                  }
+                ]
+              }
+            },
+            "history": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "max_turns": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "summarize_beyond": {
+                  "enum": [
+                    "summarize",
+                    "drop"
+                  ]
+                }
+              }
+            },
+            "dedupe": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "strategy": {
+                  "enum": [
+                    "exact",
+                    "semantic"
+                  ]
+                },
+                "threshold": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "scope": {
+                  "enum": [
+                    "within_source",
+                    "cross_source"
+                  ]
+                }
+              }
+            },
+            "conflict": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "strategy": {
+                  "enum": [
+                    "mark",
+                    "newest",
+                    "source_priority"
+                  ]
+                }
+              }
+            },
+            "on_overflow": {
+              "enum": [
+                "compress",
+                "drop",
+                "fail"
+              ]
+            },
+            "on_entry": {
+              "enum": [
+                "compress"
+              ]
+            }
+          },
+          "required": [
+            "budget"
+          ]
+        },
+        "compression": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "entry_compaction": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "preserve": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "error",
+                      "citation"
+                    ]
+                  },
+                  "uniqueItems": true
+                },
+                "timeout": {
+                  "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+                },
+                "on_failure": {
+                  "enum": [
+                    "passthrough",
+                    "truncate"
+                  ]
+                },
+                "backend": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "config": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "backend"
+              ]
+            },
+            "compressor": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "compressor_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "config": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "compressor_id"
+              ]
+            },
+            "strategy": {
+              "enum": [
+                "truncate",
+                "summary",
+                "hybrid",
+                "algorithmic"
+              ]
+            },
+            "trim": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "drop_oldest_history",
+                      "drop_by_priority",
+                      "head_tail_keep"
+                    ]
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "head_tail": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "head": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "tail": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "head",
+                    "tail"
+                  ]
+                }
+              }
+            },
+            "protected_spans": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "tool_call_and_result",
+                  "error",
+                  "citation",
+                  "system"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "timeout": {
+              "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+            },
+            "on_failure": {
+              "enum": [
+                "fallback_truncate",
+                "return_original",
+                "fail"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "Audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "additional_events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "additional_events"
+      ]
+    },
+    "Telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "redaction": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "resource_attributes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "trace": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sample_ratio": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "slow_threshold": {
+              "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+            },
+            "redaction_level": {
+              "enum": [
+                "hash",
+                "redacted"
+              ]
+            }
+          }
+        },
+        "trajectory": {
+          "$ref": "https://agent-spec.dev/schemas/agent-spec.schema.json#/properties/trajectory"
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "collect": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "dimensions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "latency_buckets": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "quantiles": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 1
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "logs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "level": {
+              "enum": [
+                "debug",
+                "info",
+                "warn",
+                "error"
+              ]
+            },
+            "include": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "audit": {
+          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Audit"
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "minProperties": 1
+    },
+    "MemoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "per_session",
+            "per_user",
+            "cross_user"
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "content",
+        "type",
+        "scope",
+        "subject",
+        "source"
+      ]
+    },
+    "SandboxRequirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gpu": {
+          "type": "boolean"
+        },
+        "docker_in_docker": {
+          "type": "boolean"
+        },
+        "persistent_workspace": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SandboxLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_commands": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_cpu_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_disk_bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "SandboxFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "read_only": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ]
+    },
+    "SandboxNetwork": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowlist": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "allowlist"
+      ]
+    },
+    "Filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filter_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage_scope": {
+          "enum": [
+            "input",
+            "output"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "config": {
+          "type": "object",
+          "description": "Implementation-specific options, including chunking. Parameters cannot override shared ordering, blocking or redaction policy."
+        }
+      },
+      "required": [
+        "filter_id",
+        "stage_scope"
+      ],
+      "description": "Current-stage filters execute serially in merged list order; redacted content flows forward and rejection cannot be undone. See SPEC 5.7."
+    },
+    "FilterPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "categories": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "redact",
+                  "block",
+                  "warn",
+                  "allow"
+                ]
+              },
+              "threshold": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [
+              "action"
+            ]
+          }
+        },
+        "timeout": {
+          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/Duration"
+        },
+        "critical_categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "fail_policy": {
+          "enum": [
+            "fail-closed",
+            "fail-open"
+          ]
+        },
+        "streaming": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "stream_first": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        }
+      }
+    },
+    "Identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require": {
+              "type": "array",
+              "items": {
+                "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/PermissionRequest"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "require"
+          ]
+        }
+      },
+      "minProperties": 1
+    },
+    "Experiments": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "variants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "config": {
+                "type": "object",
+                "minProperties": 1
+              }
+            },
+            "required": [
+              "name",
+              "config"
+            ]
+          },
+          "minItems": 2
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "variants"
+      ],
+      "description": "Offline comparison on the same dataset and evaluators; metrics selects evaluator names, omitted means all. No assignment, statistical decision or release orchestration."
+    },
+    "ModelDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "context_window": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "reasoning_effort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "deprecated": true
+        },
+        "max_completion_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "deprecated": true
+        },
+        "modalities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "text",
+                  "image",
+                  "audio",
+                  "video",
+                  "file"
+                ]
+              },
+              "uniqueItems": true,
+              "default": [
+                "text"
+              ]
+            },
+            "output": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "text",
+                  "image",
+                  "audio"
+                ]
+              },
+              "uniqueItems": true,
+              "default": [
+                "text"
+              ]
+            }
+          }
+        },
+        "connection": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "auth": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "api_key",
+                "provider",
+                "cli_login",
+                "oauth",
+                "databricks"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "extra": {
+          "type": "object",
+          "deprecated": true
+        },
+        "modelParams": {
+          "$ref": "https://agent-spec.dev/schemas/platform.schema.json#/$defs/ModelParams"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "PermissionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "resource": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      },
+      "required": [
+        "actions",
+        "resource"
+      ]
+    }
+  }
+}

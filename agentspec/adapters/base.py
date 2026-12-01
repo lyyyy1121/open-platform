@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
+from ..execution import require_execution
 from ..bridge import HarnessBridge
 from ..types import AgentPlan, ExecutorEvent, HarnessCapabilities, HostReadiness, StagedBundle
 
@@ -99,6 +100,7 @@ class HarnessAdapter(ABC):
     def build_executor(self, plan: AgentPlan, staged: StagedBundle, *, mock_llm: bool = False) -> Executor:
         if mock_llm:
             return LoopbackMockExecutor(plan)
+        require_execution(plan, memory_bound=True, rag_bound=True)
         return self._build_live_executor(plan, staged)
 
     @abstractmethod
@@ -130,7 +132,7 @@ def probe_cli_binary(
         out = (res.stdout or res.stderr or "").strip()
         if out:
             detected_ver = out.splitlines()[0].strip()
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         detected_ver = None
 
     has_auth = any(bool(os.environ.get(k)) for k in auth_env_vars) or any(p.exists() for p in auth_files)
@@ -147,11 +149,30 @@ def probe_cli_binary(
     )
 
 
+def copy_skill_resources(source: Path | None, destination: Path) -> None:
+    if source is None:
+        return
+    source = source.resolve()
+    if destination.resolve().is_relative_to(source):
+        raise ValueError("skill output must be outside its source directory")
+    files = list(source.rglob("*"))
+    for item in files:
+        if not item.resolve().is_relative_to(source):
+            raise ValueError("skill resource escapes its source directory")
+        if item.is_file() and item.relative_to(source).as_posix() != "SKILL.md":
+            target = destination / item.relative_to(source)
+            if not target.resolve().is_relative_to(destination.resolve()):
+                raise ValueError("skill destination escapes output directory")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, target)
+
+
 def copy_or_emit_skills(plan: AgentPlan, skills_root: Path) -> list[Path]:
     emitted: list[Path] = []
     for sk in plan.skills:
         sdir = skills_root / sk.name
         sdir.mkdir(parents=True, exist_ok=True)
+        copy_skill_resources(sk.source_dir, sdir)
         md = sdir / "SKILL.md"
         front = [
             "---",

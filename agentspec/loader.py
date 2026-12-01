@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import re
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,8 @@ from typing import Any
 import yaml  # type: ignore
 
 from .diagnostics import DiagnosticReport
-from .types import LoadedPluginPackage, SkillBundle
+from .contracts import bind_config
+from .types import LoadedPluginPackage, SkillBundle, PLATFORM_FACETS
 
 _FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?\r?\n)---\r?\n?(.*)$", re.DOTALL)
 _CONFIG_REF_RE = re.compile(r"\$\{(?:config|user_config)\.([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -156,9 +158,12 @@ def _interpolate_non_secret_config(
     location: str,
     plugin_id: str,
     report: DiagnosticReport,
+    *,
+    typed: bool = False,
 ) -> Any:
     """Substitute `${config.KEY}` / `${user_config.KEY}`, blocking sensitive keys in model-visible text."""
     if isinstance(obj, str):
+        full = _CONFIG_REF_RE.fullmatch(obj)
         def _repl(match: re.Match[str]) -> str:
             key = match.group(1)
             if key in sensitive_keys and not allow_secrets:
@@ -173,17 +178,28 @@ def _interpolate_non_secret_config(
                     provenance=(plugin_id,),
                 )
                 return match.group(0)
-            return str(resolved_cfg.get(key, match.group(0)))
+            if key not in resolved_cfg:
+                report.error("E_PLUGIN_CONFIG_REFERENCE", location, f"configuration reference {key!r} has no bound value")
+                return match.group(0)
+            value = resolved_cfg[key]
+            if isinstance(value, (dict, list)):
+                report.error("E_PLUGIN_CONFIG_REFERENCE", location, "structured configuration values must occupy an entire typed field")
+                return match.group(0)
+            return value if isinstance(value, str) else json.dumps(value)
 
+        if typed and full:
+            key = full.group(1)
+            if key in resolved_cfg and (key not in sensitive_keys or allow_secrets):
+                return copy.deepcopy(resolved_cfg[key])
         return _CONFIG_REF_RE.sub(_repl, obj)
     if isinstance(obj, list):
         return [
-            _interpolate_non_secret_config(x, resolved_cfg, sensitive_keys, allow_secrets, location, plugin_id, report)
-            for x in obj
+            _interpolate_non_secret_config(x, resolved_cfg, sensitive_keys, allow_secrets, f"{location}[{i}]", plugin_id, report, typed=typed)
+            for i, x in enumerate(obj)
         ]
     if isinstance(obj, dict):
         return {
-            k: _interpolate_non_secret_config(v, resolved_cfg, sensitive_keys, allow_secrets, location, plugin_id, report)
+            k: _interpolate_non_secret_config(v, resolved_cfg, sensitive_keys, allow_secrets, f"{location}.{k}", plugin_id, report, typed=typed)
             for k, v in obj.items()
         }
     return obj
@@ -192,8 +208,9 @@ def _interpolate_non_secret_config(
 class PluginResolver:
     """Resolves Open (`plugin.yaml`/`plugin.json`), Hybrid, and Native (`.claude-plugin`/`.codex-plugin`/`package.json#pi`/`dsh`) plugins."""
 
-    def __init__(self, schema_validator: Any = None) -> None:
+    def __init__(self, schema_validator: Any = None, *, metadata_only: bool = False) -> None:
         self._schema_validator = schema_validator
+        self._metadata_only = metadata_only
 
     def resolve_mount(
         self,
@@ -251,7 +268,8 @@ class PluginResolver:
                     remediations=(f"Verify plugin directory exists relative to {agent_root}.",),
                 )
                 return None
-            return self._load_plugin_from_dir(
+            before = len(report.errors)
+            package = self._load_plugin_from_dir(
                 pkg_dir=pkg_dir,
                 with_cfg=with_cfg,
                 target_harness=target_harness,
@@ -261,6 +279,7 @@ class PluginResolver:
                 location=location,
                 report=report,
             )
+            return package if len(report.errors) == before else None
 
         # 3. Symbolic registry reference (`org/pack@1.2.0`) — structural metadata resolution when offline
         pkg_name, _, pkg_ver = ref.partition("@")
@@ -331,36 +350,11 @@ class PluginResolver:
         location: str,
         report: DiagnosticReport,
     ) -> tuple[dict[str, Any], frozenset[str]]:
-        resolved: dict[str, Any] = {}
-        sensitive: set[str] = set()
-        for key, opt in schema.items():
-            if opt.get("sensitive"):
-                sensitive.add(key)
-            if key in supplied and supplied[key] is not None:
-                resolved[key] = supplied[key]
-            elif "default" in opt:
-                resolved[key] = opt["default"]
-            elif opt.get("required"):
-                report.error(
-                    "E_PLUGIN_CONFIG_MISSING",
-                    location,
-                    f"plugin {plugin_id!r} requires configuration option {key!r}",
-                    expected=f"`with.{key}` ({opt.get('type', 'string')})",
-                    actual="missing",
-                    remediations=(f"Add `with: {{ {key}: ... }}` under the `{plugin_id}` plugin entry.",),
-                    provenance=(plugin_id,),
-                )
-        for extra_k in supplied:
-            if schema and extra_k not in schema:
-                report.error(
-                    "E_PLUGIN_CONFIG_UNKNOWN",
-                    location,
-                    f"unknown configuration option {extra_k!r} for plugin {plugin_id!r}",
-                    expected=f"one of {sorted(schema.keys())}",
-                    actual=extra_k,
-                    provenance=(plugin_id,),
-                )
-        return resolved, frozenset(sensitive)
+        resolved, sensitive = bind_config(plugin_id, schema, supplied, location, report, require_values=not self._metadata_only)
+        if self._metadata_only:
+            for key in schema:
+                resolved.setdefault(key, "${config." + key + "}")
+        return resolved, sensitive
 
     def _discover_conventional_skills(
         self, pkg_dir: Path, plugin_id: str, resolved_cfg: dict[str, Any], sensitive: frozenset[str], location: str, report: DiagnosticReport
@@ -406,6 +400,7 @@ class PluginResolver:
         if not isinstance(raw, dict):
             report.error("E_PLUGIN_INVALID", location, f"{manifest_file} must be a YAML mapping")
             return None
+        before = len(report.errors)
         if self._schema_validator is not None:
             self._schema_validator(
                 raw,
@@ -414,6 +409,8 @@ class PluginResolver:
                 report,
                 {"$ref": "https://agent-spec.dev/schemas/plugin.schema.json#/$defs/PluginYaml"},
             )
+        if len(report.errors) > before:
+            return None
         pid = str(raw.get("name") or pkg_dir.name)
         cfg_schema = dict(raw.get("config_schema") or {})
         resolved_cfg, sensitive = self._validate_and_bind_config(pid, cfg_schema, with_cfg, location, report)
@@ -447,7 +444,7 @@ class PluginResolver:
         if not mcp_raw and (pkg_dir / "mcp.json").is_file():
             mcp_doc = json.loads((pkg_dir / "mcp.json").read_text(encoding="utf-8"))
             mcp_raw = dict(mcp_doc.get("mcpServers") or {})
-        mcp_interp = _interpolate_non_secret_config(mcp_raw, resolved_cfg, sensitive, True, f"{location}.mcp", pid, report)
+        mcp_interp = _interpolate_non_secret_config(mcp_raw, resolved_cfg, sensitive, True, f"{location}.mcp", pid, report, typed=True)
 
         hooks_obj = _load_hooks_field(raw.get("hooks"), pkg_dir)
         overlays = dict(raw.get("x-harness") or {})
@@ -469,14 +466,15 @@ class PluginResolver:
             required_capabilities=tuple(compat.get("required_capabilities") or ()),
             skills=tuple(skills),
             mcp_servers=mcp_interp,
-            tools=dict(raw.get("tools") or {}),
-            hooks=hooks_obj,
-            memory=raw.get("memory"),
-            rag=raw.get("rag"),
+            tools=_interpolate_non_secret_config(dict(raw.get("tools") or {}), resolved_cfg, sensitive, False, f"{location}.tools", pid, report, typed=True),
+            hooks=_interpolate_non_secret_config(hooks_obj, resolved_cfg, sensitive, False, f"{location}.hooks", pid, report, typed=True),
+            memory=_interpolate_non_secret_config(raw.get("memory"), resolved_cfg, sensitive, False, f"{location}.memory", pid, report, typed=True),
+            rag=_interpolate_non_secret_config(raw.get("rag"), resolved_cfg, sensitive, False, f"{location}.rag", pid, report, typed=True),
             guardrails=_interpolate_non_secret_config(
-                raw.get("guardrails"), resolved_cfg, sensitive, False, f"{location}.guardrails", pid, report
+                raw.get("guardrails"), resolved_cfg, sensitive, False, f"{location}.guardrails", pid, report, typed=True
             ),
             agents=tuple(raw.get("agents") or ()),
+            platform_facets=_interpolate_non_secret_config({k: raw[k] for k in PLATFORM_FACETS if k in raw}, resolved_cfg, sensitive, False, f"{location}.platform", pid, report, typed=True),
             vendor_overlays=overlays,
             on_mismatch=on_mismatch,
             on_partial_match=on_partial,
@@ -505,7 +503,8 @@ class PluginResolver:
         mcp_raw: dict[str, Any] = {}
         if (pkg_dir / "mcp.json").is_file():
             mcp_raw = dict(json.loads((pkg_dir / "mcp.json").read_text(encoding="utf-8")).get("mcpServers") or {})
-        hooks_obj = _load_hooks_field(None, pkg_dir)
+        contributes = dict(ext.get("contributes") or {})
+        hooks_obj = _load_hooks_field(contributes.get("hooks"), pkg_dir)
         overlays = dict(ext.get("x-harness") or {})
         if isinstance(openai_ext, dict):
             overlays.setdefault("codex", {"required": False, **openai_ext})
@@ -513,7 +512,6 @@ class PluginResolver:
         compat_harnesses = dict(compat.get("harnesses") or {})
         for th in target_harness:
             compat_harnesses.setdefault(th, "*")
-        contributes = dict(ext.get("contributes") or {})
         return LoadedPluginPackage(
             plugin_id=pid,
             kind="hybrid" if overlays else "open",
@@ -526,13 +524,14 @@ class PluginResolver:
             compatibility_harnesses=compat_harnesses,
             required_capabilities=tuple(compat.get("required_capabilities") or ()),
             skills=tuple(skills),
-            mcp_servers=_interpolate_non_secret_config(mcp_raw, resolved_cfg, sensitive, True, f"{location}.mcp", pid, report),
-            tools=dict(contributes.get("tools") or {}),
-            hooks=hooks_obj,
-            memory=contributes.get("memory"),
-            rag=contributes.get("rag"),
-            guardrails=contributes.get("guardrails"),
+            mcp_servers=_interpolate_non_secret_config(mcp_raw, resolved_cfg, sensitive, True, f"{location}.mcp", pid, report, typed=True),
+            tools=_interpolate_non_secret_config(dict(contributes.get("tools") or {}), resolved_cfg, sensitive, False, f"{location}.tools", pid, report, typed=True),
+            hooks=_interpolate_non_secret_config(hooks_obj, resolved_cfg, sensitive, False, f"{location}.hooks", pid, report, typed=True),
+            memory=_interpolate_non_secret_config(contributes.get("memory"), resolved_cfg, sensitive, False, f"{location}.memory", pid, report, typed=True),
+            rag=_interpolate_non_secret_config(contributes.get("rag"), resolved_cfg, sensitive, False, f"{location}.rag", pid, report, typed=True),
+            guardrails=_interpolate_non_secret_config(contributes.get("guardrails"), resolved_cfg, sensitive, False, f"{location}.guardrails", pid, report, typed=True),
             agents=tuple(contributes.get("agents") or ()),
+            platform_facets=_interpolate_non_secret_config({k: contributes[k] for k in PLATFORM_FACETS if k in contributes}, resolved_cfg, sensitive, False, f"{location}.platform", pid, report, typed=True),
             vendor_overlays=overlays,
             on_mismatch=on_mismatch,
             on_partial_match=on_partial,
@@ -571,6 +570,7 @@ class PluginResolver:
             kind="hybrid" if overlays else "open",
             version=doc.get("version"),
             root_dir=pkg_dir,
+            hook_dialect="claude-code",
             config_schema=user_cfg,
             resolved_config=resolved_cfg,
             sensitive_keys=sensitive,
@@ -607,6 +607,7 @@ class PluginResolver:
             kind="hybrid" if overlays else "open",
             version=doc.get("version"),
             root_dir=pkg_dir,
+            hook_dialect="codex",
             resolved_config=with_cfg,
             compatibility_harnesses={h: "*" for h in target_harness} if target_harness else {},
             skills=tuple(skills),

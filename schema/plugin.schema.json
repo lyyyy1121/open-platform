@@ -56,6 +56,12 @@
         "description": { "type": "string" },
         "required": { "type": "boolean", "default": false },
         "default": {},
+        "enum": { "type": "array", "minItems": 1, "uniqueItems": true },
+        "minimum": { "type": "number" },
+        "maximum": { "type": "number" },
+        "minLength": { "type": "integer", "minimum": 0 },
+        "maxLength": { "type": "integer", "minimum": 0 },
+        "pattern": { "type": "string" },
         "sensitive": {
           "type": "boolean",
           "default": false,
@@ -137,6 +143,12 @@
             "memory": { "type": "object" },
             "rag": { "type": "object" },
             "guardrails": { "type": "object" },
+            "model": { "type": "object" },
+            "models": { "type": "object" },
+            "context": { "type": "object" },
+            "telemetry": { "type": "object" },
+            "sandbox": { "type": "object" },
+            "eval": { "type": ["object", "string"] },
             "agents": { "type": "array" }
           }
         },
@@ -195,6 +207,12 @@
         "memory": { "type": "object" },
         "rag": { "type": "object" },
         "guardrails": { "type": "object" },
+        "model": { "type": "object" },
+        "models": { "type": "object" },
+        "context": { "type": "object" },
+        "telemetry": { "type": "object" },
+        "sandbox": { "type": "object" },
+        "eval": { "type": ["object", "string"] },
         "agents": { "type": "array" },
         "x-harness": {
           "type": "object",

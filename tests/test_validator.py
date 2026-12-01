@@ -59,8 +59,11 @@ class AgentSpecV01Tests(unittest.TestCase):
             return self.compiler.compile_file(spec_path, harness_override=harness_override, host_probes=host_probes)
 
     def test_all_json_schemas_are_valid_draft_2020_12(self) -> None:
+        def unique_object(pairs):
+            self.assertEqual(len(pairs), len({key for key, _ in pairs}), "duplicate JSON Schema object key")
+            return dict(pairs)
         for schema_file in sorted((ROOT / "schema").glob("*.json")):
-            Draft202012Validator.check_schema(json.loads(schema_file.read_text(encoding="utf-8")))
+            Draft202012Validator.check_schema(json.loads(schema_file.read_text(encoding="utf-8"), object_pairs_hook=unique_object))
 
     def test_reference_examples_validate_strict(self) -> None:
         for rel in ("examples/code-guardian/agent.yaml", "examples/research-agent/agent.yaml"):
@@ -311,7 +314,7 @@ class AgentSpecV01Tests(unittest.TestCase):
 
             # 4. Exercise real generated `claude_hook_shim.py` subprocess against live `HarnessBridge`
             ge = GuardrailEngine(plan.policies, plan.labels)
-            bridge = HarnessBridge(plan, ge)
+            bridge = HarnessBridge(plan, ge, mock_execution=True)
             bridge.start()
             try:
                 shim = work_dir / "hooks" / "claude_hook_shim.py"

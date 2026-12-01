@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ..execution import mark_bundle, process_environment
 from ..bridge import HarnessBridge
 from ..types import AgentPlan, ExecutorEvent, HarnessCapabilities, HostReadiness, StagedBundle
 from .base import (
@@ -71,10 +72,13 @@ def _render_codex_config_toml(plan: AgentPlan, mcp_entries: dict[str, dict[str, 
         bare = mname.split("/", 1)[-1] if mname.startswith("openai/") else mname
         if bare:
             lines.append(f"model = {_toml_quote(bare)}")
-        if plan.default_model.get("reasoning_effort"):
-            lines.append(f"model_reasoning_effort = {_toml_quote(str(plan.default_model['reasoning_effort']))}")
-    stype = plan.sandbox.get("type", "none")
-    lines.append(f'sandbox_mode = {"\"workspace-write\"" if stype != "none" else "\"danger-full-access\""}')
+        effort = plan.default_model.get("modelParams", {}).get("reasoning_effort", plan.default_model.get("reasoning_effort"))
+        if effort:
+            lines.append(f"model_reasoning_effort = {_toml_quote(str(effort))}")
+    if plan.sandbox.get("type", "none") == "none":
+        lines.append('sandbox_mode = "danger-full-access"')
+    else:
+        lines.append("# Requested sandbox is unsupported; this bundle cannot be launched.")
     lines.append("")
 
     for sname, cfg in mcp_entries.items():
@@ -88,9 +92,13 @@ def _render_codex_config_toml(plan: AgentPlan, mcp_entries: dict[str, dict[str, 
                 lines.append(f"cwd = {_toml_quote(str(cfg['cwd']))}")
         else:
             lines.append(f"url = {_toml_quote(str(cfg['url']))}")
-        if cfg.get("allowed_tools"):
+        if cfg.get("allowed_tools") is not None:
             en_str = ", ".join(_toml_quote(str(t)) for t in cfg["allowed_tools"])
             lines.append(f"enabled_tools = [{en_str}]")
+        if cfg.get("headers"):
+            lines.append(f"[mcp_servers.{_toml_quote(sname)}.http_headers]")
+            for key, value in cfg["headers"].items():
+                lines.append(f"{_toml_quote(str(key))} = {_toml_quote(str(value))}")
         if cfg.get("env") and isinstance(cfg["env"], dict):
             lines.append(f"[mcp_servers.{_toml_quote(sname)}.env]")
             for ek, ev in cfg["env"].items():
@@ -112,12 +120,12 @@ class CodexExecutor(Executor):
         self._staged = staged
 
     def run_turn(self, prompt: str, *, bridge: HarnessBridge | None = None) -> list[ExecutorEvent]:
-        env = dict(self._staged.env)
+        env = process_environment(self._staged.env)
         if bridge is not None:
             env["AGENTSPEC_HOOK_URL"] = bridge.hook_url
             env["AGENTSPEC_BRIDGE_TOKEN"] = bridge.auth_token
         cmd = [*self._staged.launch_command, prompt]
-        res = subprocess.run(cmd, cwd=self._staged.bundle_dir, env=env, capture_output=True, text=True, check=False)  # noqa: S603
+        res = subprocess.run(cmd, cwd=self._staged.bundle_dir, env=env, capture_output=True, text=True, check=True, timeout=self._plan.timeout)  # noqa: S603
         events: list[ExecutorEvent] = []
         for line in res.stdout.splitlines():
             if not line.strip():
@@ -196,7 +204,7 @@ class CodexAdapter(HarnessAdapter):
                 mcp_for_json[m.name] = dict(m.config)
                 cfg = expand_mount_placeholders(dict(m.config), out_dir, data_dir)
                 toml_entry = dict(cfg)
-                if m.allowed_tools:
+                if m.allowed_tools is not None:
                     toml_entry["allowed_tools"] = list(m.allowed_tools)
                 mcp_for_toml[m.name] = toml_entry
 
@@ -204,6 +212,7 @@ class CodexAdapter(HarnessAdapter):
             mcp_for_toml["agentspec-bridge"] = {
                 "type": "streamable-http",
                 "url": f"{bridge_url}/mcp" if bridge_url else "http://127.0.0.1:0/mcp",
+                "headers": {"Authorization": f"Bearer {bridge_token or '${AGENTSPEC_BRIDGE_TOKEN}'}"},
             }
 
         mcp_json = out_dir / "mcp.json"
@@ -272,7 +281,7 @@ class CodexAdapter(HarnessAdapter):
         )
         generated.append(run_sh)
 
-        return StagedBundle(
+        return mark_bundle(plan, StagedBundle(
             adapter_id="codex",
             agent_name=plan.name,
             bundle_dir=out_dir,
@@ -280,7 +289,7 @@ class CodexAdapter(HarnessAdapter):
             generated_files=tuple(generated),
             launch_command=tuple(cmd),
             env=env,
-        )
+        ))
 
     def _build_live_executor(self, plan: AgentPlan, staged: StagedBundle) -> Executor:
         return CodexExecutor(plan, staged)

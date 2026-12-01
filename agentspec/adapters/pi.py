@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ..execution import mark_bundle, process_environment
 from ..bridge import HarnessBridge
 from ..types import AgentPlan, ExecutorEvent, HarnessCapabilities, HostReadiness, StagedBundle
 from .base import (
@@ -82,12 +83,12 @@ class PiExecutor(Executor):
         self._staged = staged
 
     def run_turn(self, prompt: str, *, bridge: HarnessBridge | None = None) -> list[ExecutorEvent]:
-        env = dict(self._staged.env)
+        env = process_environment(self._staged.env)
         if bridge is not None:
             env["AGENTSPEC_BRIDGE_URL"] = bridge.base_url
             env["AGENTSPEC_BRIDGE_TOKEN"] = bridge.auth_token
         cmd = [*self._staged.launch_command, "-p", prompt]
-        res = subprocess.run(cmd, cwd=self._staged.bundle_dir, env=env, capture_output=True, text=True, check=False)  # noqa: S603
+        res = subprocess.run(cmd, cwd=self._staged.bundle_dir, env=env, capture_output=True, text=True, check=True, timeout=self._plan.timeout)  # noqa: S603
         return [ExecutorEvent(kind="turn_complete", text=res.stdout.strip() or res.stderr.strip())]
 
 
@@ -232,7 +233,7 @@ class PiAdapter(HarnessAdapter):
         )
         generated.append(run_sh)
 
-        return StagedBundle(
+        return mark_bundle(plan, StagedBundle(
             adapter_id="pi",
             agent_name=plan.name,
             bundle_dir=out_dir,
@@ -240,7 +241,7 @@ class PiAdapter(HarnessAdapter):
             generated_files=tuple(generated),
             launch_command=tuple(cmd),
             env=env,
-        )
+        ))
 
     def _build_live_executor(self, plan: AgentPlan, staged: StagedBundle) -> Executor:
         return PiExecutor(plan, staged)

@@ -11,6 +11,7 @@ from .adapters.claude_code import ClaudeCodeAdapter
 from .adapters.codex import CodexAdapter
 from .adapters.deepseek import DeepSeekHarnessAdapter
 from .adapters.pi import PiAdapter
+from .execution import mark_bundle
 from .compiler import canonicalize_adapter
 from .types import AgentPlan, HarnessCapabilities, HostReadiness, StagedBundle
 
@@ -65,7 +66,7 @@ class _GenericSdkAdapter(HarnessAdapter):
             env["AGENTSPEC_BRIDGE_URL"] = bridge_url
         if bridge_token:
             env["AGENTSPEC_BRIDGE_TOKEN"] = bridge_token
-        return StagedBundle(
+        return mark_bundle(plan, StagedBundle(
             adapter_id=self.capabilities.adapter_id,
             agent_name=plan.name,
             bundle_dir=out_dir,
@@ -73,10 +74,10 @@ class _GenericSdkAdapter(HarnessAdapter):
             generated_files=(plan_json, run_sh),
             launch_command=(str(run_sh),),
             env=env,
-        )
+        ))
 
     def _build_live_executor(self, plan: AgentPlan, _staged: StagedBundle) -> Executor:
-        return LoopbackMockExecutor(plan)
+        raise ValueError(f"{plan.adapter_id}: live executor is not implemented; use --mock-llm explicitly")
 
 
 class HarnessRegistry:

@@ -1,22 +1,29 @@
 # Composable Agent Platform 架构与适配实现设计（v0.1）
 
+> 当前实现边界：本文中的架构和厂商适配描述不能作为全部能力已实现的证明。
+> 规格验证与执行准入已分离，支持情况以 `validate --execution`、`SPEC.md` 4.7
+> 和 `CONTRACT_GAPS.md` 为准。回环/模拟测试不代表真实厂商 CLI 联调；缺失后端
+> 的配置会被真实运行拒绝，构建仅输出预览。
+
 本文档说明 `agentspec` 的校验编译器、插件转换器、本地运行时桥接服务以及跨语言/多底座 Adapter SPI 的实现设计。
 
 ---
 
 ## 1. 跨语言 Adapter SPI 与接入架构
 
-参考 Omnigent 的进程隔离架构（`process_manager` + 标准进程间协议），**Adapter SPI 规范定义为协议与文件契约，不绑定特定编程语言**：
+当前可扩展的 Adapter SPI 是 Python 接口，负责配置生成、进程启动与事件转换。
+底座进程可以使用其他语言；这不代表已经提供语言无关的公开任务服务协议。
+以下区分现有内部接口与后续接入方向：
 
 1. **配置生成契约（Config Generation）**：
    编译器校验并合并 `agent.yaml` 与 `plugins:` 后产出确定性的 `AgentPlan` 数据结构。目标 Harness 适配器将其生成为该底座原生的工作目录配置文件（如 Claude Code 的 `.claude-plugin/` 与 `.mcp.json`、Codex 的 `CODEX_HOME/config.toml`、Pi 的 `package.json` 与扩展脚本、DeepSeek Harness 的 `agent.cordis.yml` 与 `--patch` 覆盖文件）。
 2. **运行时通信契约（Wire Protocol SPI）**：
    - **宿主 $\rightarrow$ 底座进程**：通过各底座标准 CLI 流式协议（Claude `stream-json`、Codex `exec --json` / `app-server`、Pi `--mode rpc` JSONL、DSH JSON-RPC SDK，或通用 ACP `stdio` JSON-RPC）收发消息与事件，因此 Node.js（Claude Code、DSH、Pi）和 Rust（Codex）底座均直接以各自原生进程运行，无需将其重写为 Python。
    - **底座进程 $\rightarrow$ 宿主服务（`HarnessBridge`）**：宿主在本地启动轻量 HTTP 服务，暴露标准 MCP JSON-RPC 接口（`POST /mcp`，承载 `memory`、`rag`、自定义 `functions` 与跨底座子 Agent 调用）和钩子回调接口（`POST /hooks/evaluate`，供原生工具执行前校验 `guardrails`）。
-   - 当前仓库中的 `agentspec/` Python 包是该协议契约的参考实现；未来使用 Rust 或 Node.js 实现宿主时，直接消费同一套 JSON Schema 与本地 HTTP/MCP 协议。
+   - 当前仓库中的 `agentspec/` Python 包提供内部桥接实现；未来使用 Rust 或 Node.js 实现宿主时，还需要补齐序列化、生命周期、取消、错误及流式事件契约，不能只消费 Schema 就认为等价接入。现有 `Executor.run_turn` 返回事件列表，不是公开的实时流式任务 API。
 
 3. **底座自身原生插件的加载边界**：
-   平台**不重写**各底座内部的插件运行时加载器。对 `.claude-plugin`、`.codex-plugin`、Pi Package、DSH Bundle 等原生包，编译器仅静态读取其包清单（`plugin.json` / `package.json` 中的 `engines`、`compatibility`、`userConfig`）完成**格式、参数与版本号匹配校验**，校验通过后生成原生挂载参数交由目标底座自身的 Loader 加载运行。
+   平台复用各底座的原生插件加载器。对 `.claude-plugin`、`.codex-plugin`、Pi Package、DSH Bundle 等包，静态读取可识别的清单、参数与版本约束，不等于完成厂商全部格式及运行语义校验。配置生成与真实安装、启用、加载是不同阶段；未实现或未验证的加载链路继续拒绝真实运行，不能因为清单可解析就放行。
 
 ---
 

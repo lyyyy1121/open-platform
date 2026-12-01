@@ -1,0 +1,43 @@
+# Optional offline attachment using the existing evaluation contract.
+dataset: evals/cases.jsonl
+backend: offline-evaluator
+evaluators:
+- name: groundedness
+  type: llm_rubric
+  model: judge
+  rubric: Claims must be supported by cited sources.
+  min_score: 0.85
+  timeout: 30s
+  aggregation: mean
+- name: tool_use
+  type: trajectory_match
+  min_score: 1
+  config:
+    required_tool_order:
+    - arxiv_search
+    - synthesizer
+robustness:
+  repeats: 3
+  perturbations:
+  - tool_failure
+gates:
+  min_pass_rate: 0.9
+  max_cost_usd: 1.5
+  max_p95_latency_s: 8
+  token_limit: 10000
+isolation: cow_sandbox
+matrix:
+  harnesses:
+  - claude-code
+  - pi
+experiments:
+  variants:
+  - name: concise
+    config:
+      instructions: Research carefully and give a concise cited answer.
+  - name: detailed
+    config:
+      instructions: Research carefully and give a detailed cited answer.
+  metrics:
+  - groundedness
+  - tool_use

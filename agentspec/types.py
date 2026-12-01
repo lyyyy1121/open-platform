@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 
+PLATFORM_FACETS = ("model", "models", "context", "telemetry", "sandbox", "eval")
+
+
 @dataclass(frozen=True)
 class HarnessCapabilities:
     """Evidence-backed static capability declaration for one HarnessAdapter."""
@@ -25,6 +28,7 @@ class HarnessCapabilities:
     native_plugin_format: str | None = None  # claude-plugin | codex-plugin | pi-package | dsh-bundle
     min_recommended_version: str | None = None
     trace_fidelity: str = "bridged_events"  # full_whitebox | bridged_events | tui_observed
+    supports_native_sandbox: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,7 @@ class FunctionToolPlan:
     url: str | None = None
     timeout: int | None = None
     origin_plugin: str = "@self"
+    source_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,9 @@ class LoadedPluginPackage:
     on_mismatch: str = "error"
     on_partial_match: str = "warn_degrade"
     override: bool = False
+    platform_facets: dict[str, Any] = field(default_factory=dict)
+    # Internal provenance, not a new Agent YAML field.
+    hook_dialect: str = "portable"
 
 
 @dataclass(frozen=True)
@@ -175,6 +183,13 @@ class AgentPlan:
     applied_plugins: tuple[str, ...]
     trace_fidelity: str
     degradation_warnings: tuple[str, ...] = ()
+    exports: dict[str, Any] = field(default_factory=dict)
+    deferred_features: tuple[str, ...] = ()
+    context: dict[str, Any] = field(default_factory=dict)
+    telemetry: dict[str, Any] = field(default_factory=dict)
+    identity: dict[str, Any] = field(default_factory=dict)
+    guardrail_extensions: dict[str, Any] = field(default_factory=dict)
+    platform_origins: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def requires_runtime_bridge(self) -> bool:

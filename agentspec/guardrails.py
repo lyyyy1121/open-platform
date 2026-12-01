@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import importlib
 import re
 from typing import Any
@@ -24,12 +25,14 @@ _CEL_HAS_RE = re.compile(r"\bhas\(\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\)")
 
 def evaluate_cel_subset(expr: str, env: dict[str, Any]) -> bool:
     """Safely evaluate a side-effect-free CEL boolean expression over `env` using `ast` walking."""
-    py_expr = expr
-    py_expr = _CEL_HAS_RE.sub(lambda m: f"_has({m.group(1)!r})", py_expr)
-    py_expr = py_expr.replace("&&", " and ").replace("||", " or ")
-    py_expr = re.sub(r"(?<![=!<>])!(?!=)", " not ", py_expr)
-    py_expr = py_expr.replace("true", "True").replace("false", "False").replace("null", "None")
-    tree = ast.parse(py_expr, mode="eval")
+    # Translate syntax outside quoted literals only ("true", URLs, regexes stay intact).
+    parts = re.split(r"(\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')", expr)
+    for i in range(0, len(parts), 2):
+        part = parts[i].replace("&&", " and ").replace("||", " or ")
+        part = re.sub(r"(?<![=!<>])!(?!=)", " not ", part)
+        part = re.sub(r"\b(true|false|null)\b", lambda m: {"true": "True", "false": "False", "null": "None"}[m[0]], part)
+        parts[i] = _CEL_HAS_RE.sub(lambda m: f"_has({m.group(1)!r})", part)
+    tree = ast.parse("".join(parts).strip(), mode="eval")
     return bool(_eval_ast_node(tree.body, env))
 
 
@@ -141,7 +144,8 @@ _CANONICAL_TOOL_ALIASES: dict[str, tuple[str, ...]] = {
 class GuardrailEngine:
     """Stateful session policy engine with fail-closed semantics on `request` and `tool_call`."""
 
-    def __init__(self, policies: tuple[CompiledPolicy, ...], labels_schema: dict[str, dict[str, Any]]) -> None:
+    def __init__(self, policies: tuple[CompiledPolicy, ...], labels_schema: dict[str, dict[str, Any]], *, mock_execution: bool = False) -> None:
+        self._mock_execution = mock_execution
         self._policies = policies
         self._labels_schema = labels_schema
         self.labels: dict[str, str] = {
@@ -182,81 +186,76 @@ class GuardrailEngine:
         result: Any = None,
         text: str = "",
     ) -> PolicyDecision:
+        original = copy.deepcopy(args or {})
+        merged_args = copy.deepcopy(original)
+        env = {"phase": phase, "tool_name": tool_name or "", "args": merged_args,
+               "result": result, "text": text, "labels": dict(self.labels), "state": copy.deepcopy(self.state)}
+        active = [p for p in self._policies if self._matches_trigger(p.triggers, phase, tool_name)
+                  and self._matches_condition(p.condition)]
         best = PolicyDecision(action="allow")
-        merged_args = dict(args or {})
-        args_mutated = False
+        state_before = copy.deepcopy(self.state)
+        pending_labels: dict[str, str] = {}
+        try:
+            # Only declarative redirects normalize arguments. Callables are evaluated
+            # once, after normalization, so stateful checks are never replayed.
+            redirects = [p for p in active if p.policy_type == "rule" and p.enforce_action == "redirect"]
+            if redirects and phase != "tool_call":
+                raise ValueError("redirect is supported only before tool execution")
+            for _ in range(16):
+                changed = False
+                for pol in redirects:
+                    if pol.cel_expr and evaluate_cel_subset(pol.cel_expr, env):
+                        before = copy.deepcopy(merged_args)
+                        merged_args.update(copy.deepcopy(pol.enforce_params))
+                        changed = changed or merged_args != before
+                if not changed:
+                    break
+            else:
+                raise ValueError("redirect rules did not converge")
 
-        env = {
-            "phase": phase,
-            "tool_name": tool_name or "",
-            "args": merged_args,
-            "result": result,
-            "text": text,
-            "labels": dict(self.labels),
-            "state": dict(self.state),
-        }
-
-        for pol in self._policies:
-            if not self._matches_trigger(pol.triggers, phase, tool_name):
-                continue
-            if not self._matches_condition(pol.condition):
-                continue
-
-            try:
-                fired = False
-                decision: PolicyDecision | None = None
-
-                if pol.cel_expr is not None:
-                    fired = evaluate_cel_subset(pol.cel_expr, env)
-                    if not fired:
-                        continue
-                    if pol.policy_type == "rule":
-                        decision = PolicyDecision(
-                            action=pol.enforce_action,
-                            reason=pol.enforce_reason or f"Triggered rule `{pol.name}`",
-                            updated_args=dict(pol.enforce_params) if pol.enforce_action == "redirect" else None,
-                            policy_name=pol.name,
-                        )
-
-                if pol.policy_type == "function" and pol.function_path:
-                    decision = self._invoke_callable(pol, env)
-                elif pol.policy_type == "prompt":
-                    # Deterministic pass unless external judge client overrides
-                    decision = PolicyDecision(action="allow", policy_name=pol.name)
-
-                if decision is None:
+            for pol in active:
+                if pol in redirects:
                     continue
-
-                if decision.action == "redirect" and decision.updated_args:
-                    merged_args.update(decision.updated_args)
-                    env["args"] = merged_args
-                    args_mutated = True
-
-                for lk, lv in decision.label_updates.items():
-                    if not pol.set_labels or lk in pol.set_labels:
-                        allowed_vals = (self._labels_schema.get(lk) or {}).get("values")
-                        if allowed_vals is None or lv in allowed_vals:
-                            self.labels[lk] = lv
-
-                if _STRICTNESS_ORDER.get(decision.action, 0) > _STRICTNESS_ORDER.get(best.action, 0):
+                if pol.policy_type == "prompt":
+                    raise ValueError("prompt judge is not configured")
+                fired = pol.cel_expr is None or evaluate_cel_subset(pol.cel_expr, env)
+                # A redirect must never turn an original deny/ask into a permit.
+                if pol.policy_type == "rule" and pol.enforce_action in ("deny", "ask") and pol.cel_expr:
+                    fired = fired or evaluate_cel_subset(pol.cel_expr, {**env, "args": original})
+                if not fired:
+                    continue
+                if pol.policy_type == "function":
+                    if self._mock_execution:
+                        raise ValueError("callable policy is not executed in mock mode")
+                    decision = self._invoke_callable(pol, copy.deepcopy(env))
+                    if decision.action == "redirect":
+                        raise ValueError("callable redirects are unsupported; use declarative redirect rules")
+                else:
+                    decision = PolicyDecision(action=pol.enforce_action, reason=pol.enforce_reason,
+                                              policy_name=pol.name)
+                if decision.action not in ("allow", "deny", "ask"):
+                    raise ValueError("unsupported policy action")
+                for key, value in decision.label_updates.items():
+                    if key not in pol.set_labels or key not in self._labels_schema:
+                        raise ValueError("undeclared label update")
+                    values = self._labels_schema[key].get("values")
+                    if values is not None and value not in values:
+                        raise ValueError("invalid label value")
+                    pending_labels[key] = value
+                if _STRICTNESS_ORDER[decision.action] > _STRICTNESS_ORDER[best.action]:
                     best = decision
-            except Exception as exc:
-                # Fail-closed on `request` and `tool_call`; fail-open with log on post-facto `tool_result`
-                if phase in ("request", "tool_call"):
-                    return PolicyDecision(
-                        action="deny",
-                        reason=f"Fail-closed: policy `{pol.name}` raised {type(exc).__name__}: {exc}",
-                        policy_name=pol.name,
-                    )
-
-        if args_mutated and best.action in ("allow", "redirect"):
-            return PolicyDecision(
-                action="redirect",
-                reason=best.reason,
-                updated_args=merged_args,
-                policy_name=best.policy_name,
-            )
-        return best
+            if best.action in ("deny", "ask"):
+                self.state = state_before
+                return best
+            self.labels.update(pending_labels)
+            if merged_args != original:
+                return PolicyDecision(action="redirect", updated_args=merged_args)
+            return best
+        except Exception as exc:
+            self.state = state_before
+            # All phases fail closed, including results and final responses.
+            # Do not echo callable exception messages that may contain credentials.
+            return PolicyDecision(action="deny", reason=f"Policy evaluation failed ({type(exc).__name__})")
 
     def _invoke_callable(self, pol: CompiledPolicy, env: dict[str, Any]) -> PolicyDecision:
         mod_name, _, attr = pol.function_path.rpartition(".")  # type: ignore[union-attr]
@@ -274,4 +273,4 @@ class GuardrailEngine:
                 label_updates=dict(out.get("label_updates") or {}),
                 policy_name=pol.name,
             )
-        return PolicyDecision(action="allow", policy_name=pol.name)
+        raise ValueError("policy must return an explicit decision")

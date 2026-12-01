@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml  # type: ignore
 
+from .adapters.base import copy_skill_resources
 from .compiler import canonicalize_adapter
 from .diagnostics import DiagnosticReport, satisfies_semver
 from .loader import PluginResolver
@@ -21,7 +22,7 @@ def query_compatible_plugins(
 ) -> list[dict[str, Any]]:
     """Backend catalog filter: given a selected `harness_id` (and optional version), return matching plugins."""
     canon_harness = canonicalize_adapter(harness_id)
-    resolver = PluginResolver()
+    resolver = PluginResolver(metadata_only=True)
     results: list[dict[str, Any]] = []
 
     for pdir in sorted(plugin_dirs):
@@ -65,11 +66,15 @@ def export_plugin_for_target(
     """Package a portable/DSH/Claude plugin directory into a native `claude-code`, `codex`, or `deepseek-harness` plugin."""
     canon_target = canonicalize_adapter(target)
     rep = DiagnosticReport()
-    resolver = PluginResolver()
+    resolver = PluginResolver(metadata_only=True)
     pkg = resolver.resolve_mount(plugin_dir.name, plugin_dir.parent, str(plugin_dir), rep)
-    if pkg is None:
+    if pkg is None or rep.errors:
         raise ValueError(f"Failed to load plugin at {plugin_dir}: {[e.message for e in rep.errors]}")
 
+    if (pkg.platform_facets
+            or any(k in (pkg.guardrails or {}) for k in ("filters", "filter_policy"))
+            or "store" in (pkg.memory or {})):
+        raise ValueError("Target plugin exporters do not support platform declarations; refusing to drop them")
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
@@ -77,6 +82,7 @@ def export_plugin_for_target(
     for sk in pkg.skills:
         sdir = out_dir / "skills" / sk.name
         sdir.mkdir(parents=True, exist_ok=True)
+        copy_skill_resources(sk.source_dir, sdir)
         if sk.source_dir and (sk.source_dir / "SKILL.md").is_file():
             shutil.copy2(sk.source_dir / "SKILL.md", sdir / "SKILL.md")
         else:
