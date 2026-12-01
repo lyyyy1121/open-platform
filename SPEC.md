@@ -1,101 +1,1949 @@
-# Composable Agent Spec 规范文档（`spec_version: "0.1"`）
+# 可组装智能体规范
 
-**Composable Agent Spec（`agent.yaml`）** 用于以声明式方式组装智能体，并将同一份智能体定义生成或运行在不同的执行底座（Harness，如 Claude Code、Codex、Pi、DeepSeek Harness）上。
+Composable Agent Specification
 
-`schema/` 下的 Draft 2020-12 JSON Schema 是本规范的唯一结构校验依据。
+版本 0.2.0（草案）
 
----
+## 修订记录
 
-## 1. 核心概念关系：`Agent`、`Plugin` 与功能组件
+| 版本 | 日期 | 状态 | 主要变化 |
+|---|---|---|---|
+| 0.2.0 | 2026-12-01 | 草案 | 按标准文件体例重写；确立组件的三种类别及插件与直接声明组件的关系；新增插件来源、来源索引和兼容性记录；新增凭证声明，以 `permissions` 取代 `tools.builtins`，条件规则收窄为 CEL；新增适配器接口及其三个等级；新增构建报告；插件包格式改为引用 Agent Plugins 1.0.0；新增符合性要求清单；规定版本号规则。与 0.1.0 不兼容，差异见附录 F |
+| 0.1.0 | 2026-11-30 | 已发布 | 初始版本：智能体定义的顶层字段、插件挂载、记忆与检索、护栏、沙箱、轨迹与评测 |
 
-规范区分**软件包（Plugin）**与**包内具体功能组件（Skill / MCP / Tool / Hook 等）**：
+版本号的规则见 17.1。
 
-1. **功能组件（包里装的具体内容）**：
-   - **`skills`**：给模型阅读的操作规范与流程说明（`SKILL.md` Markdown 文档，可通过 `user_invocable: true` 同时暴露为 `/slash` 命令），本身不启动独立进程。
-   - **`mcp`**：遵循 Model Context Protocol 的外部工具或数据源服务（`stdio`、`streamable-http`、`sse`）。
-   - **`tools`**：通过 OpenAI Function-Calling JSON Schema 声明的函数工具、平台内置工具或可委派的子 Agent。
-   - **`hooks`**：在会话或工具生命周期节点执行的本地命令脚本（兼容 Claude Code / Codex `hooks.json` 命令子集）。
-   - **`memory` / `rag` / `guardrails`**：可插拔记忆存储、知识库检索与安全拦截策略。
-2. **`Plugin`（分发的软件包容器，`plugin.yaml` / `plugin.json`）**：
-   - 把业务相关的一组功能组件（例如 1 个 `SKILL.md` + 1 个 GitHub `MCP` + 1 条安全策略 + 所需参数声明 `config_schema` + 兼容底座版本要求 `compatibility`）打包成带版本号的可复用模块。
-3. **`Agent`（`agent.yaml`）**：
-   - 指定运行底座（`harness` / `workflow`）和模型（`model`），按顺序组装 `plugins:` 列表；
-   - 直接写在 `agent.yaml` 顶层的 `skills`、`mcp`、`tools` 等属于当前 Agent 自身的局部配置，合并在已引入 `plugins` 之上（当开启企业严格管控 `harness.plugin_only: true` 时，禁止散装局部配置，所有功能组件必须来自受控 `plugins` 包）。
+## 文件状态
 
----
+本文件为草案，尚未定稿。草案在发布之前可不变更版本号而修改。
 
-## 2. 行业标准对齐
+本文件取代 0.1.0 版。与 0.1.0 版的主要差异见附录 F。
 
-| 字段 / 文件 | 遵循标准 | 说明 |
+`schema/` 目录中的模式文件对应 0.1 版，尚未按本文件更新。本文件所规定各类文档的机器可读模式将随后续修订发布；在此之前，以本文件的条款为准。
+
+本文件的技术内容尚未经一致性测试验证。附录 A 所列要求在相应测试建立之前，不作为符合性声明的依据。
+
+第 12 章规定的模块为实验性内容，后续版本可能作不兼容的修改。
+
+## 引言
+
+智能体由执行框架（harness）、模型、指令以及一组可复用的组件构成。现有的 harness 各自规定了组件的格式、打包方式和分发渠道，彼此不通用。为某一 harness 编写的智能体定义不能直接用于另一 harness；为某一 harness 发布的插件能否用于另一 harness，也缺少可供查询的依据。
+
+本文件规定一种与 harness 无关的智能体定义格式，以及围绕该格式所需的配套约定：组件如何分类与合并，插件从何处取得、能否用于给定的 harness，凭证与权限如何声明，harness 如何通过适配器接入，以及构建结果、运行轨迹和评测结果如何记录。
+
+技能、MCP 服务配置、插件包和轨迹已有公开规范。本文件引用这些规范，不重复规定其内容。
+
+## 1 范围
+
+本文件规定了：
+
+a) 智能体定义文件的结构与语义；
+
+b) 组件的分类，以及组成智能体时的合并规则；
+
+c) 插件的引用方式、插件来源及来源索引的格式；
+
+d) 插件与 harness 之间兼容性记录的格式；
+
+e) 凭证、权限与隔离的声明方式；
+
+f) harness 适配器的接口；
+
+g) 构建报告、运行轨迹与评测文档的格式；
+
+h) 符合性要求。
+
+本文件适用于智能体的组装、构建、分发与评测。
+
+本文件不规定下列内容：
+
+- harness 内部的推理循环、上下文管理与工具执行机制；
+- 应用程序向运行中的智能体提交任务、管理会话、取回产物所使用的传输协议；
+- 模型服务的接口；
+- 技能、MCP 服务配置、插件包的格式（见第 2 章所引用的规范）；
+- 加载进 harness 进程的代码所使用的编程接口；
+- 账号体系、身份认证流程、令牌签发与访问控制判定的实现；
+- 多智能体工作流的编排格式。
+
+## 2 规范性引用文件
+
+下列文件中的内容通过文中的规范性引用而构成本文件必不可少的条款。注明版本的引用文件，仅该版本适用于本文件；未注明版本的引用文件，其最新版本适用于本文件。
+
+- Agent Skills Specification，https://agentskills.io/specification
+- Agent Plugins Specification 1.0.0，https://agent-plugins.org/specification
+- Model Context Protocol Specification，https://modelcontextprotocol.io/specification
+- Agent Trajectory Interchange Format（ATIF）v1.8，Harbor RFC 0001
+- Common Expression Language（CEL）Language Definition，https://github.com/google/cel-spec
+- JSON Schema Draft 2020-12
+- YAML Ain't Markup Language（YAML）Version 1.2.2
+- Semantic Versioning 2.0.0
+- RFC 2119，Key words for use in RFCs to Indicate Requirement Levels
+- RFC 8174，Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words
+- RFC 3339，Date and Time on the Internet: Timestamps
+- RFC 6749，The OAuth 2.0 Authorization Framework
+- RFC 6901，JavaScript Object Notation (JSON) Pointer
+- RFC 8259，The JavaScript Object Notation (JSON) Data Interchange Format
+- RFC 8785，JSON Canonicalization Scheme (JCS)
+- FIPS 180-4，Secure Hash Standard（SHA-256）
+
+## 3 术语和定义
+
+下列术语和定义适用于本文件。
+
+### 3.1 智能体 agent
+
+由 harness、模型、指令和一组组件构成，能够自主调用工具完成任务的软件实体。
+
+### 3.2 执行框架 harness
+
+实现推理循环、工具调用和会话管理，使模型得以作为智能体运行的程序。
+
+注：本文件正文沿用英文术语 harness。
+
+### 3.3 智能体定义 agent definition
+
+按第 6 章规定的格式描述一个智能体的文档，文件名为 `agent.yaml`。
+
+### 3.4 定义根目录 definition root
+
+智能体定义文件所在的目录。
+
+### 3.5 组件 component
+
+可被 harness 加载、用于扩展智能体能力的单元。
+
+### 3.6 技能 skill
+
+符合 Agent Skills Specification 的组件。
+
+### 3.7 MCP 服务 MCP server
+
+按 Model Context Protocol 向智能体提供工具、资源或提示的程序或远程服务。
+
+### 3.8 钩子 hook
+
+在 harness 的生命周期事件发生时由 harness 调用的外部命令。
+
+### 3.9 子代理 subagent
+
+由智能体在运行中委派任务、具有独立指令和上下文的从属智能体。
+
+### 3.10 原生代码组件 native code component
+
+加载进 harness 自身进程、使用该 harness 专有编程接口的代码。
+
+### 3.11 插件 plugin
+
+带有清单、可作为一个整体分发、安装、启用和停用的组件集合。
+
+### 3.12 原生插件 native plugin
+
+采用某一 harness 自有包格式、而非 Agent Plugins 格式的插件。
+
+### 3.13 插件来源 plugin source
+
+可从中检索并取得插件的位置。
+
+### 3.14 来源索引 source index
+
+列出一个插件来源中各插件及其版本、组件和兼容性信息的文档。
+
+### 3.15 兼容性记录 compatibility record
+
+陈述某一插件的某一版本在某一 harness 的某一版本范围内可用程度的文档。
+
+### 3.16 适配器 adapter
+
+按第 13 章规定的接口，将智能体定义转换为某一 harness 的原生配置，并提供该 harness 运行所需信息的程序。
+
+### 3.17 构建 build
+
+由智能体定义及其所引用的插件生成 harness 原生配置的过程。
+
+### 3.18 构建产物 build output
+
+构建所生成的文件集合。
+
+### 3.19 构建报告 build report
+
+记录一次构建的输入、所解析的插件版本，以及定义中各项内容处理结果的文档。
+
+### 3.20 构建工具 build tool
+
+实现本文件所规定的解析、校验、插件解析与构建过程的程序。
+
+### 3.21 凭证 credential
+
+智能体访问外部资源时用于证明身份或取得授权的秘密信息。
+
+### 3.22 访问主体 subject
+
+智能体访问外部资源时所代表的一方，为最终用户或智能体自身。
+
+### 3.23 轨迹 trajectory
+
+对智能体一次运行中的消息、工具调用及其结果的结构化记录。
+
+### 3.24 评测套件 evaluation suite
+
+用于检验智能体行为的一组用例、评估器和通过条件。
+
+### 3.25 扩展命名空间 extension namespace
+
+以反向域名形式表示、用于标识扩展内容归属方的标识符。
+
+注：本文件自身的扩展命名空间为 `dev.agent-spec`。
+
+## 4 约定
+
+### 4.1 要求用词
+
+本文件以下列用词表示要求的程度。其含义与 RFC 2119 和 RFC 8174 的关键词对应：
+
+| 本文件用词 | 对应关键词 | 含义 |
 |---|---|---|
-| `plugin.json` | Agent Plugins Specification 1.1.0 | 标准根目录插件清单；扩展元数据置于 `extensions["dev.agent-spec"]` |
-| `skills` | Agent Skills (`SKILL.md`) | 标准 YAML Frontmatter + Markdown 正文 |
-| `mcp` | Agent Plugins `mcp.json` / MCP | 标准 MCP 传输与 `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` 路径规则 |
-| `tools.functions` | OpenAI Function-Calling JSON Schema | 标准 `name`、`description`、`parameters` |
-| `guardrails` | AgentSpec (ICSE 2026) + CEL | `on` 触发阶段 + `check` 无副作用 CEL 表达式 + `enforce` 处置动作 |
-| `trajectory` | ATIF v1.8 | 标准步骤、工具调用观测、子代理轨迹嵌套与 `extra.fidelity` 完整度标记 |
-| `model` / `models` | LiteLLM 模型标识 | `provider/model-id` 格式 |
+| 应 | MUST / SHALL | 必须满足的要求 |
+| 不应 | MUST NOT / SHALL NOT | 禁止 |
+| 宜 | SHOULD | 推荐，有充分理由时可不采纳 |
+| 不宜 | SHOULD NOT | 不推荐，有充分理由时可采纳 |
+| 可 | MAY | 允许 |
 
----
+标注为"注"或"示例"的内容、引言以及资料性附录不包含要求。
 
-## 3. 顶层字段结构（`agent.yaml` v0.1）
+### 4.2 数据格式
+
+由人编写的文档应采用 YAML 1.2.2。由程序生成的文档应采用 RFC 8259 规定的 JSON。
+
+本文件所规定的文档只使用可无损表示为 JSON 的数据。YAML 文档中的布尔值只有 `true` 和 `false`；`on`、`off`、`yes`、`no` 应解析为字符串。
+
+文档应采用 UTF-8 编码。
+
+### 4.3 文档类型
+
+本文件规定的每种文档以 `kind` 字段标识其类型，以 `spec_version` 字段标识其所遵循的本文件版本。
+
+| `kind` 的值 | 文档 | 产生方式 | 条款 |
+|---|---|---|---|
+| `Agent` | 智能体定义 | 编写 | 第 6 章 |
+| `SourceIndex` | 来源索引 | 编写或生成 | 9.3 |
+| `CompatibilityRecord` | 兼容性记录 | 编写或生成 | 第 10 章 |
+| `HarnessDescriptor` | harness 描述 | 生成 | 13.4 |
+| `LaunchSpec` | 启动说明 | 生成 | 13.7 |
+| `BuildReport` | 构建报告 | 生成 | 第 14 章 |
+| `EvalSuite` | 评测套件 | 编写 | 16.2 |
+| `EvalResult` | 评测结果 | 生成 | 16.3 |
+
+`spec_version` 的值由本文件版本号的主版本号和次版本号构成（见 17.1.3），对应本文件为字符串 `"0.2"`。
+
+### 4.4 名称
+
+除另有规定外，本文件中的名称应由小写字母、数字、连字符和句点组成，以字母或数字开头和结尾，不含连续的连字符或连续的句点，长度不超过 64 个字符。
+
+### 4.5 路径
+
+本文件中的相对路径以其所在文档的目录为基准解析。智能体定义中的相对路径以定义根目录为基准。
+
+除 8.3 规定的插件路径引用外，解析后的路径应位于定义根目录之内。构建工具应拒绝解析结果位于定义根目录之外的路径。
+
+### 4.6 版本与版本范围
+
+版本应符合 Semantic Versioning 2.0.0。
+
+版本范围由一个或多个比较式组成，以空格分隔，表示各比较式同时成立。比较式由运算符和版本组成，运算符为 `>=`、`>`、`<=`、`<`、`=` 之一；省略运算符等同于 `=`。单独的 `*` 表示任意版本。
+
+示例：`>=2.1.0 <3.0.0`
+
+### 4.7 摘要
+
+摘要采用 SHA-256，表示为 `sha256:` 后接 64 位小写十六进制字符。
+
+文件集合的摘要按下列步骤计算：
+
+a) 列出集合中的每个文件，记录其相对路径（以 `/` 分隔）和内容的 SHA-256；
+
+b) 按相对路径的码点顺序排序，构成形如 `[{"path": …, "sha256": …}, …]` 的数组；
+
+c) 按 RFC 8785 序列化该数组，计算其 SHA-256。
+
+## 5 总体模型
+
+### 5.1 智能体的构成
+
+智能体由下列部分构成：
+
+a) harness，以及对其版本的要求；
+
+b) 模型；
+
+c) 指令；
+
+d) 组件；
+
+e) 安全声明，包括凭证、权限、条件规则和隔离；
+
+f) 可选模块。
+
+### 5.2 组件的来源
+
+智能体的组件有三种来源：
+
+a) harness 内置；
+
+b) 插件；
+
+c) 智能体定义直接声明。
+
+三种来源的组件属于相同的种类。插件与智能体定义直接声明的组件之间的区别，仅在于前者具有名称、版本和独立的根目录，可作为整体分发、启用和停用。
+
+智能体定义直接声明的组件视为一个没有名称的插件，其根目录为定义根目录。
+
+智能体生效的组件集合为上述三种来源的并集，并受第 11 章安全声明的约束。合并规则见 7.9。
+
+### 5.3 处理过程
+
+构建工具按下列顺序处理智能体定义：
+
+a) 解析并校验智能体定义；
+
+b) 解析所引用的插件，确定其版本和内容；
+
+c) 依据兼容性记录和 harness 描述，判定各插件及各组件对目标 harness 的可用程度；
+
+d) 调用适配器生成构建产物；
+
+e) 生成构建报告。
+
+任一步骤失败时，构建工具应终止处理并报告失败原因，不应生成表示成功的构建报告。
+
+### 5.4 不得静默忽略
+
+智能体定义中的任一字段或任一插件中的任一组件，如未按其规定的语义在目标 harness 上生效，构建工具应在构建报告中记录该项及其原因（见第 14 章）。构建工具不应在未作记录的情况下忽略或降级处理任何内容。
+
+## 6 智能体定义
+
+### 6.1 概述
+
+智能体定义是 `kind` 为 `Agent` 的文档，文件名应为 `agent.yaml`，位于定义根目录。
+
+### 6.2 顶层字段
+
+智能体定义的顶层字段见表 1。除表 1 所列字段外，智能体定义不应包含其他顶层字段；构建工具应将未列出的顶层字段报告为错误。
+
+表 1 智能体定义的顶层字段
+
+| 字段 | 类型 | 必备性 | 条款 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | 6.3 |
+| `kind` | 字符串 | 可选，缺省为 `Agent` | 6.3 |
+| `name` | 字符串 | 必备 | 6.3 |
+| `publisher` | 字符串 | 可选 | 6.3 |
+| `version` | 字符串 | 可选 | 6.3 |
+| `description` | 字符串 | 可选 | 6.3 |
+| `license` | 字符串 | 可选 | 6.3 |
+| `harness` | 对象 | 可选 | 6.4 |
+| `model` | 对象 | 可选 | 6.5 |
+| `models` | 对象 | 可选 | 6.5 |
+| `instructions` | 字符串 | 可选 | 6.6 |
+| `instructions_file` | 字符串 | 可选 | 6.6 |
+| `limits` | 对象 | 可选 | 6.7 |
+| `skills` | 数组 | 可选 | 7.3 |
+| `agents` | 数组 | 可选 | 7.4 |
+| `mcp` | 对象 | 可选 | 7.5 |
+| `hooks` | 字符串或对象 | 可选 | 7.6 |
+| `sources` | 对象 | 可选 | 9.2 |
+| `plugins` | 数组 | 可选 | 8.3 |
+| `credentials` | 对象 | 可选 | 11.2 |
+| `permissions` | 对象 | 可选 | 11.3 |
+| `guardrails` | 对象 | 可选 | 11.4 |
+| `sandbox` | 对象 | 可选 | 11.5 |
+| `memory` | 对象 | 可选 | 12.2 |
+| `rag` | 对象 | 可选 | 12.3 |
+| `trajectory` | 对象 | 可选 | 15.4 |
+| `eval` | 字符串或数组 | 可选 | 16.1 |
+| `workflow` | — | 保留 | 6.9 |
+| `extensions` | 对象 | 可选 | 17.2 |
+
+### 6.3 标识与元数据
+
+`spec_version` 应为 `"0.2"`。
+
+`name` 为智能体的名称，应符合 4.4。
+
+`publisher` 为发布者的名称，应符合 4.4。智能体的标识由 `publisher` 和 `name` 以 `/` 连接构成，形如 `<publisher>/<name>`。发布到插件来源或用于评测结果归并的智能体定义应包含 `publisher` 和 `version`。
+
+`version` 为智能体定义的版本，应符合 4.6。
+
+`description` 为一段简短的文字说明。
+
+`license` 宜采用 SPDX 许可证标识符。
+
+### 6.4 harness
+
+`harness` 对象的字段见表 2。
+
+表 2 `harness` 对象的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `base` | 字符串 | 可选 | 目标 harness 的标识 |
+| `version` | 字符串 | 可选 | 对 harness 版本的要求，为 4.6 规定的版本范围 |
+| `preset` | 字符串 | 可选 | harness 自身提供的预设配置的名称 |
+| `hermetic` | 布尔 | 可选，缺省为 `true` | 是否隔离宿主环境中的既有配置 |
+| `plugin_only` | 布尔 | 可选，缺省为 `false` | 是否仅允许经由插件提供组件 |
+| `retry` | 对象 | 可选 | 模型请求的重试设置 |
+| `compaction` | 对象 | 可选 | 上下文压缩设置 |
+
+`base` 的取值由适配器在 harness 描述中给出（见 13.4），本文件不作枚举。构建工具应将 `base` 视为不透明的字符串。
+
+`base` 缺省时，目标 harness 应在构建时指定。构建工具可接受在构建时指定的 harness 以替代 `base` 的值，用于在多个 harness 上构建同一份定义。
+
+`version` 给出时，构建工具应在构建前将其与适配器探测到的 harness 版本（见 13.5）比较；不满足时构建应失败。
+
+`preset` 给出时，适配器应以该预设为基础生成构建产物，并在其上叠加智能体定义的内容。适配器不支持所指定的预设时，构建应失败。
+
+`hermetic` 为 `true` 时，构建产物应使 harness 在运行时不加载宿主环境中用户级或全局的技能、MCP 服务配置、钩子、插件和指令文件。
+
+`plugin_only` 为 `true` 时，智能体定义不应包含 `skills`、`agents`、`mcp`、`hooks` 字段；构建工具应将其存在报告为错误。
+
+`retry` 对象可包含 `max_retries`（非负整数）。`compaction` 对象可包含 `threshold`（大于 0 且不大于 1 的数，表示触发压缩时上下文占用的比例）。
+
+### 6.5 模型
+
+`model` 对象描述智能体的缺省模型，其字段见表 3。
+
+表 3 模型对象的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `name` | 字符串 | 必备 | 模型标识，形如 `<提供方>/<模型>` |
+| `reasoning_effort` | 字符串 | 可选 | `low`、`medium`、`high` 之一 |
+| `max_output_tokens` | 正整数 | 可选 | 单次输出的上限 |
+| `endpoint` | 字符串 | 可选 | 模型服务的地址 |
+| `credential` | 字符串 | 可选 | 访问模型服务所用凭证的名称（见 11.2） |
+| `fallback` | 字符串数组 | 可选 | 缺省模型不可用时依次尝试的模型标识 |
+
+`models` 为以名称为键、以模型对象为值的映射，用于在同一文档内按名称引用模型。子代理定义（7.4）和评测套件（16.2）可按名称引用其中的模型。`models` 中不应使用名称 `default`；`default` 保留用于指代 `model`。
+
+`model` 缺省时，由 harness 决定所用模型。
+
+目标 harness 不支持所指定的模型或模型服务地址时，构建应失败。
+
+### 6.6 指令
+
+`instructions` 为内联的指令文本。`instructions_file` 为指向 Markdown 文件的相对路径。
+
+智能体定义不应同时包含 `instructions` 和 `instructions_file`。
+
+指令文本不应包含凭证值，也不应包含 11.2.4 规定的凭证占位符。
+
+### 6.7 限额
+
+`limits` 对象可包含下列字段：
+
+- `max_steps`：正整数，一次任务中推理步骤的上限；
+- `timeout_seconds`：正整数，一次任务的时间上限。
+
+### 6.8 字段的生效
+
+表 1 中的字段在目标 harness 上不能按其语义生效时，适用 5.4 的规定。第 11 章规定的字段另适用 11.1 的规定。
+
+### 6.9 保留字段
+
+`workflow` 为保留字段。本版本不规定其结构与语义。智能体定义包含该字段时，构建工具应在构建报告中将其记录为未处理。
+
+### 6.10 示例
+
+最小的智能体定义：
 
 ```yaml
-spec_version: "0.1"              # 必填，固定为 "0.1"
-name: code-guardian              # 必填 ([a-zA-Z0-9_-]+)
-version: 0.1.0                   # 可选，SemVer
-description: 跨底座代码审查智能体
-license: Apache-2.0
-
-# 1. 插件包列表（支持通用插件、混合插件及指定底座的原生插件包）
+spec_version: "0.2"
+name: code-reviewer
+harness:
+  base: claude-code
+instructions_file: AGENTS.md
 plugins:
-  - ref: ./plugins/git-safety-mod
-    with:
-      github_token: "${GITHUB_TOKEN}"
-  - ref: ../plugins/pi-ast-tools
-    on_mismatch: skip            # error(默认) | warn_skip | skip
-
-# 2. 模型、执行底座与多智能体编排图
-model:         { ... }           # 默认主模型与输入/输出模态
-models:        { ... }           # 命名模型表（供 workflow 路由、策略或评测裁判引用）
-harness:       { ... }           # 执行底座 adapter、hermetic 隔离、plugin_only 与压缩阈值
-workflow:      { ... }           # [可选] 跨子 Agent 的有向无环图/循环编排
-
-# 3. 系统提示词与当前 Agent 局部组件
-instructions:  AGENTS.md         # 内联文本或相对 .md 路径
-skills:        [ ... ]           # SKILL.md 目录路径或内联对象
-mcp:           { ... }           # MCP 服务表
-tools:         { ... }           # builtins / functions / agents（子 Agent 调用白名单）
-hooks:         { ... }           # 本地命令钩子配置（hooks.json）
-agents:        [ ... ]           # 子 Agent 定义（独立目录路径或内联对象，默认隔离不继承父工具）
-
-# 4. 可插拔记忆与知识检索
-memory:        { ... }           # provider(mem0/reme/pgvector/builtin) + mount(auto_inject|agentic|hybrid)
-rag:           { ... }           # provider(hybrid/codegraph/ragflow/...) + sources + acl_passthrough
-
-# 5. 安全护栏、沙箱与轨迹评测
-guardrails:    { ... }           # rule(CEL) / function / prompt 策略
-sandbox:       { ... }           # linux_bwrap / darwin_seatbelt / container + egress_rules + credential_proxy
-trajectory:    { ... }           # ATIF v1.8 记录字段、正则脱敏与输出方式
-eval:          { ... }           # 评测数据集、评估器与多底座对比矩阵
-x-harness:     { ... }           # 目标底座专属透传配置
+  - commit-commands@official
+sources:
+  official:
+    type: claude-marketplace
+    url: https://github.com/example-org/plugins
 ```
 
----
+## 7 组件
 
-## 4. 关键机制说明
+### 7.1 组件的类别
 
-### 4.1 `memory` 与 `rag` 的可插拔接入方式
-由于外部 CLI/SDK 底座（如 Claude Code、Codex）不在宿主内存里暴露内部多步推理过程，`memory` 与 `rag` 后端插件统一通过两种标准方式接入任意底座：
-- **回合前注入与回合后提取（`auto_inject` / `passive`）**：发给底座前检索相关记忆或知识片段，使用 `<untrusted_memory>` / `<untrusted_knowledge>` 标签包裹后追加到当轮输入；回合结束后异步提取新记忆入库（不在多步工具循环中途改写历史前缀，保持大模型 KV Cache 命中）。
-- **MCP 工具按需调用（`agentic`）**：由本地桥接服务自动将所选 `MemoryProvider` / `RagProvider` 暴露为 `memory_recall`、`memory_store`、`knowledge_search`、`knowledge_read` 标准工具，供模型在多步推理中途随时调用。
+组件按 harness 使用它的方式分为三个类别，见表 4。
 
-### 4.2 插件版本兼容与失配处理
-插件在 `compatibility`（或 DSH 原生包的 `engines.dsh`）中声明支持的底座及 SemVer 范围（例如 `claude-code: ">=2.1.0"`、`deepseek-harness: "^0.1.6"`）：
-- **编译校验**：检查插件支持的底座列表、MCP 传输协议支持度（如拦截在不支持 `sse` 的 `pi` 上挂载 `sse` MCP）、以及 `config_schema` 中标记 `sensitive: true` 的机密参数是否误写入提示词或 `SKILL.md`。
-- **宿主机版本预检（`doctor` / `run`）**：探测本机已安装底座的真实版本号并与插件 SemVer 范围比对。
-- **不匹配时的处置策略**：默认 `on_mismatch: error` 直接报错阻断并给出修复建议；对跨底座评测或可选增强包可显式设为 `warn_skip` 或 `skip`。
+表 4 组件的类别
 
-### 4.3 `hooks` 与 `guardrails` 的职责边界
-- **`hooks`**：用于复用现有的格式化、日志记录等命令脚本；在部分底座（如 DeepSeek Harness 的 `hooks-claude-code`）中脚本异常默认记录日志并放行（Fail-Open），且不支持重写工具入参。
-- **`guardrails`**：由宿主进程内的 `GuardrailEngine` 执行，在 `request` 和 `tool_call` 阶段强制 **Fail-Closed（异常必阻断）**，支持跨底座工具名映射（`Bash` / `shell` / `bash`）与 `redirect` 参数重写。
+| 类别 | 定义 | 跨 harness 的可用性 |
+|---|---|---|
+| 文本类 | 内容由模型读取的组件 | 格式经转换后可用于其他 harness |
+| 外部程序类 | 由 harness 按约定的协议或调用方式启动或调用的独立程序 | 目标 harness 支持相应协议或调用方式时可用 |
+| 进程内代码类 | 加载进 harness 自身进程、使用其专有编程接口的代码 | 仅可用于其所针对的 harness |
+
+### 7.2 标准组件种类
+
+本文件规定的标准组件种类见表 5。
+
+表 5 标准组件种类
+
+| 种类 | 类别 | 格式 | 智能体定义中的字段 | 插件包内的位置 |
+|---|---|---|---|---|
+| 技能 | 文本类 | Agent Skills Specification | `skills` | `skills/` |
+| 子代理定义 | 文本类 | 7.4 | `agents` | `dev.agent-spec/agents/` |
+| MCP 服务 | 外部程序类 | Agent Plugins Specification 的 `mcp.json` | `mcp` | `mcp.json` |
+| 钩子 | 外部程序类 | 7.6 | `hooks` | `dev.agent-spec/hooks.json` |
+| 原生代码组件 | 进程内代码类 | 由 harness 规定 | 不可直接声明 | 由 harness 规定 |
+
+表 5 之外的组件种类为 harness 专有组件，见 7.8。
+
+### 7.3 技能
+
+`skills` 为相对路径的数组，每一项指向一个技能目录。技能目录及其 `SKILL.md` 应符合 Agent Skills Specification。
+
+构建工具应将技能目录作为整体处理。构建产物应包含技能目录中的全部文件，并保持其相对位置和可执行权限。
+
+### 7.4 子代理定义
+
+`agents` 为相对路径的数组，每一项指向一个子代理定义文件。
+
+子代理定义文件为 Markdown 文件，以 YAML 前置数据开头，正文为该子代理的指令。前置数据的字段见表 6。
+
+表 6 子代理定义前置数据的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `name` | 字符串 | 必备 | 子代理的名称，应符合 4.4 |
+| `description` | 字符串 | 必备 | 说明何时应委派给该子代理 |
+| `model` | 字符串 | 可选 | 模型标识，或 `models` 中的名称 |
+| `tools` | 字符串数组 | 可选 | 该子代理可使用的工具，每一项为 11.3.2 规定的工具模式 |
+
+子代理可使用的工具不应超出其所属智能体可使用的工具（见 11.3.5）。
+
+### 7.5 MCP 服务
+
+`mcp` 为以服务名称为键的映射。每个值为一个服务配置，应符合 Agent Plugins Specification 对 `mcp.json` 中服务配置的规定，并可另含表 7 所列字段。
+
+表 7 MCP 服务配置的附加字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `enabled` | 布尔 | 可选，缺省为 `true` | 是否启用该服务 |
+| `credential` | 字符串 | 可选 | 访问该服务所用凭证的名称（见 11.2），仅适用于远程服务 |
+
+占位符 `${PLUGIN_ROOT}` 和 `${PLUGIN_DATA}` 的含义与 Agent Plugins Specification 相同，其中 `${PLUGIN_ROOT}` 对应定义根目录。
+
+`enabled` 为 `false` 的服务不应出现在构建产物中，运行时不应被启动或连接。
+
+对服务所提供的各个工具的限制由 `permissions` 表达（见 11.3），服务配置中不另设工具清单。
+
+目标 harness 不支持某一服务所用的传输方式时，适用 5.4 的规定。
+
+### 7.6 钩子
+
+#### 7.6.1 声明
+
+`hooks` 为钩子声明对象，或指向含有该对象的 JSON 文件的相对路径。
+
+钩子声明对象含有一个 `hooks` 字段，其值为以事件名称为键的映射；每个值为匹配组的数组。匹配组的字段见表 8。
+
+表 8 匹配组的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `matcher` | 字符串 | 可选 | 一个或多个以 `\|` 分隔的工具模式（见 11.3.2）；仅适用于工具事件；缺省表示匹配全部工具 |
+| `hooks` | 数组 | 必备 | 处理程序的数组，至少一项 |
+
+处理程序的字段见表 9。
+
+表 9 处理程序的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `type` | 字符串 | 必备 | 应为 `command` |
+| `command` | 字符串 | 必备 | 待执行的命令 |
+| `timeout` | 正整数 | 可选 | 超时时间，单位为秒 |
+
+示例：
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "file_write|file_edit",
+        "hooks": [{ "type": "command", "command": "./scripts/format.sh", "timeout": 30 }]
+      }
+    ]
+  }
+}
+```
+
+#### 7.6.2 事件
+
+本文件规定的事件见表 10。
+
+表 10 钩子事件
+
+| 事件名称 | 触发时机 | 是否为工具事件 |
+|---|---|---|
+| `SessionStart` | 会话开始 | 否 |
+| `UserPromptSubmit` | 用户输入提交之后、模型处理之前 | 否 |
+| `PreToolUse` | 工具调用执行之前 | 是 |
+| `PostToolUse` | 工具调用执行之后 | 是 |
+| `Stop` | 智能体即将结束当前回合 | 否 |
+| `SubagentStart` | 子代理开始 | 否 |
+| `SubagentStop` | 子代理结束 | 否 |
+
+钩子声明使用表 10 以外的事件名称时，适用 5.4 的规定。
+
+#### 7.6.3 处理程序的输入与输出
+
+处理程序的输入数据和输出约定由目标 harness 规定，本版本不作统一。
+
+注：因此，针对某一 harness 的输入输出约定编写的处理程序，不保证在其他 harness 上按相同方式工作。兼容性记录（第 10 章）中对钩子组件的结论宜以实际验证为依据。
+
+#### 7.6.4 与安全声明的关系
+
+钩子不构成第 11 章意义上的安全机制。智能体定义不应依赖钩子实现 `permissions`、`guardrails` 或 `sandbox` 所声明的约束。
+
+### 7.7 原生代码组件
+
+原生代码组件只能经由插件提供。智能体定义不应直接声明原生代码组件。
+
+本文件不规定原生代码组件的编程接口，仅规定其声明（见 8.2.3）。
+
+原生代码组件仅在其所针对的 harness 上可用。在其他 harness 上，该组件不可用，适用 5.4 的规定。
+
+注：原生代码组件运行于 harness 进程之内，通常不受 11.5 所声明的隔离的约束。
+
+### 7.8 harness 专有组件
+
+表 5 之外的组件种类，例如语言服务配置、界面主题、输出样式，为 harness 专有组件。harness 专有组件只能经由插件提供，位于插件包内以相应扩展命名空间命名的目录，或位于原生插件中由该 harness 规定的位置。
+
+harness 专有组件仅在其所针对的 harness 上可用。
+
+### 7.9 合并规则
+
+#### 7.9.1 生效集合
+
+智能体生效的组件集合由下列组件构成：
+
+a) harness 内置的组件；
+
+b) 已启用的插件所提供的、对目标 harness 可用的组件；
+
+c) 智能体定义直接声明的组件。
+
+#### 7.9.2 名称冲突
+
+目标 harness 的描述声明其支持插件命名空间时（见 13.4），不同插件中的同名组件不构成冲突。
+
+目标 harness 不支持插件命名空间时，生效集合中同一种类的组件名称应唯一。存在同名组件时，构建应失败，构建工具应报告冲突的名称及冲突双方的来源。
+
+无论目标 harness 是否支持插件命名空间，智能体定义直接声明的组件之间名称应唯一。
+
+构建工具不应以覆盖、重命名或任意择一的方式消解名称冲突。
+
+#### 7.9.3 插件不得放宽安全声明
+
+插件所提供的任何组件均受智能体定义中 `permissions`、`guardrails` 和 `sandbox` 的约束。插件不能修改或放宽这些声明。
+
+## 8 插件
+
+### 8.1 包格式
+
+本文件采用 Agent Plugins Specification 1.0.0 作为插件的包格式。本文件不另行规定插件包的清单和目录结构。
+
+符合 Agent Plugins Specification 的插件包可在其清单的 `extensions` 字段和以扩展命名空间命名的顶层目录中携带本文件规定的内容（见 8.2）。不识别这些内容的客户端按该规范的规定予以忽略。
+
+原生插件不要求转换为 Agent Plugins 格式方可被引用（见 8.4）。
+
+### 8.2 本文件的扩展
+
+#### 8.2.1 清单中的扩展字段
+
+插件清单 `plugin.json` 的 `extensions["dev.agent-spec"]` 对象可包含表 11 所列字段。
+
+表 11 清单扩展字段
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `spec_version` | 字符串 | 所遵循的本文件版本 |
+| `config` | 对象 | 以配置项名称为键的配置项声明（见 8.2.4） |
+| `native` | 数组 | 原生代码组件的声明（见 8.2.3） |
+| `compatibility` | 数组 | 作者声明的兼容性，每项含 `harness`（harness 标识）和 `version`（版本范围） |
+| `provides` | 字符串数组 | 该插件所实现的可选模块，取值为 `memory`、`rag`（见第 12 章） |
+
+#### 8.2.2 扩展目录
+
+插件包根目录下名为 `dev.agent-spec` 的目录可包含：
+
+- `agents/`：子代理定义文件（见 7.4）；
+- `hooks.json`：钩子声明对象（见 7.6）。
+
+#### 8.2.3 原生代码组件的声明
+
+`native` 数组的每一项声明一个原生代码组件，其字段见表 12。
+
+表 12 原生代码组件声明的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `harness` | 字符串 | 必备 | 该组件所针对的 harness 的标识 |
+| `version` | 字符串 | 可选 | 对 harness 版本的要求，为版本范围 |
+| `essential` | 布尔 | 可选，缺省为 `false` | 该组件不可用时插件是否整体不可用 |
+| `capabilities` | 字符串数组 | 可选 | 该组件所做的事，取值见下 |
+
+`capabilities` 的取值为：
+
+- `interface`：绘制或修改用户界面；
+- `tool_interception`：拦截、改写或代为应答工具调用；
+- `tools`：向智能体提供工具；
+- `commands`：注册用户可直接调用的命令；
+- `model_request`：读取或改写发往模型的请求。
+
+原生插件未携带本声明时，构建工具宜依据该插件的清单及其 harness 提供的检查手段推导上述信息，并在来源索引中记录。
+
+#### 8.2.4 配置项声明
+
+配置项声明的字段见表 13。
+
+表 13 配置项声明的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `type` | 字符串 | 必备 | `string`、`number`、`boolean` 之一 |
+| `description` | 字符串 | 可选 | 说明 |
+| `required` | 布尔 | 可选，缺省为 `false` | 是否必须提供 |
+| `default` | 与 `type` 相符 | 可选 | 缺省值 |
+| `sensitive` | 布尔 | 可选，缺省为 `false` | 其值是否为秘密信息 |
+
+### 8.3 插件引用
+
+`plugins` 为数组，每一项为一个字符串或一个对象。字符串形式等同于仅含 `ref` 字段的对象。对象形式的字段见表 14。
+
+表 14 插件引用的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `ref` | 字符串 | 必备 | 插件的引用，见下 |
+| `version` | 字符串 | 可选 | 确切版本，不得为版本范围 |
+| `revision` | 字符串 | 可选 | 版本控制系统中的提交标识 |
+| `enabled` | 布尔 | 可选，缺省为 `true` | 是否启用 |
+| `optional` | 布尔 | 可选，缺省为 `false` | 插件对目标 harness 不可用时是否允许跳过 |
+| `with` | 对象 | 可选 | 提供给插件的配置值（见 8.6） |
+
+`ref` 取下列两种形式之一：
+
+a) `<名称>@<来源名>`。`<来源名>` 应为 `sources` 中的键（见 9.2）。`ref` 中含有多个 `@` 时，以最后一个为分隔。
+
+b) 以 `./` 或 `../` 开头的相对路径，指向本地的插件目录。该路径可位于定义根目录之外。
+
+以路径形式引用的插件不具备来源标识。包含 `publisher` 的智能体定义不宜使用路径形式的引用。
+
+`enabled` 为 `false` 的插件不参与构建，其任何组件不应出现在构建产物中。
+
+### 8.4 插件的处理方式
+
+对每个已启用的插件，构建工具应依据其兼容性结论（见第 10 章）采取下列处理方式之一：
+
+a) 原样交付。插件为目标 harness 的原生插件，或目标 harness 可直接加载的 Agent Plugins 插件包时，构建工具不应修改插件包的内容。适配器应生成使 harness 以其自身机制安装或加载该插件的配置。
+
+b) 转换。插件来自其他 harness 的生态时，构建工具应仅转换其中属于文本类和外部程序类的标准种类组件，转换结果为 Agent Plugins 插件包，再由适配器生成目标 harness 的配置。转换应在构建时完成。
+
+c) 跳过或失败。插件对目标 harness 不可用时，若 `optional` 为 `true`，构建工具应跳过该插件并在构建报告中记录；否则构建应失败。
+
+构建工具和适配器不应以在运行时启动另一 harness 或其宿主进程的方式，使进程内代码类组件在其所针对的 harness 之外可用。
+
+经转换的插件中未被转换的组件，适用 5.4 的规定。
+
+### 8.5 版本固定
+
+非路径形式的插件引用宜给出 `version` 或 `revision`。包含 `publisher` 的智能体定义中，非路径形式的插件引用应给出 `version` 或 `revision`。
+
+二者均未给出时，构建工具应取该来源中的当前版本，在构建报告中记录所取得的版本，并发出警告。
+
+目标 harness 具有固定插件版本的机制时，适配器应将所固定的版本写入该机制。
+
+构建报告应记录每个插件实际使用的版本、提交标识（如有）和内容摘要（见第 14 章）。
+
+注：本文件不规定独立的锁定文件。
+
+### 8.6 插件配置
+
+`with` 的键应为插件所声明的配置项名称。构建工具应依据配置项声明校验 `with`：
+
+a) 出现未声明的键时，应报告错误；
+
+b) 声明为 `required` 且无缺省值的配置项未提供时，应报告错误；
+
+c) 值的类型与声明不符时，应报告错误。
+
+声明为 `sensitive` 的配置项，其值应为凭证占位符（见 11.2.4），不应为字面值。
+
+声明为 `sensitive` 的配置项的值不应被写入文本类组件的内容，也不应以其他方式进入模型的上下文。
+
+## 9 插件来源
+
+### 9.1 概述
+
+插件来源是可从中检索并取得插件的位置。本文件不设立集中的插件托管服务；既有的各类分发渠道经声明后均可作为插件来源。
+
+### 9.2 来源的声明
+
+`sources` 为以来源名为键的映射。来源名应符合 4.4。每个值为来源对象，其字段见表 15。
+
+表 15 来源对象的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `type` | 字符串 | 必备 | 来源的类型，见表 16 |
+| `url` | 字符串 | 视类型而定 | 来源的地址 |
+| `ref` | 字符串 | 可选 | 版本控制系统中的分支、标签或提交标识 |
+
+表 16 来源的类型
+
+| `type` 的值 | 含义 | `url` |
+|---|---|---|
+| `index` | 9.3 规定的来源索引 | 必备，索引文档的地址 |
+| `claude-marketplace` | 含 `.claude-plugin/marketplace.json` 的仓库或目录 | 必备 |
+| `codex-marketplace` | 含 `.agents/plugins/marketplace.json` 的仓库或目录 | 必备 |
+| `npm` | npm 注册表 | 可选，缺省为公共注册表 |
+| `git` | 根目录为一个插件的 Git 仓库 | 必备 |
+| `directory` | 本地目录，其各子目录为插件 | 必备，为相对路径 |
+
+表 16 之外的来源类型应以扩展命名空间为前缀命名。构建工具不支持某一来源类型时，应报告错误。
+
+### 9.3 来源索引
+
+来源索引是 `kind` 为 `SourceIndex` 的文档，其字段见表 17。
+
+表 17 来源索引的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | |
+| `kind` | 字符串 | 必备 | `SourceIndex` |
+| `name` | 字符串 | 必备 | 来源的名称 |
+| `description` | 字符串 | 可选 | |
+| `plugins` | 数组 | 必备 | 插件条目 |
+
+插件条目含 `name`、`description`（可选）和 `versions`。`versions` 的每一项的字段见表 18。
+
+表 18 插件版本条目的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `version` | 字符串 | 必备 | 版本 |
+| `revision` | 字符串 | 可选 | 提交标识 |
+| `location` | 字符串 | 必备 | 插件包的地址，为 URL 或相对于索引文档的路径 |
+| `digest` | 字符串 | 必备 | 插件包内容的摘要（见 4.7） |
+| `format` | 字符串 | 必备 | 包格式：`agent-plugins`，或原生插件所属 harness 的标识 |
+| `components` | 数组 | 必备 | 组件清单，每项含 `kind`、`name`、`class` |
+| `compatibility` | 数组 | 可选 | 兼容性记录（见第 10 章），省略其中的 `plugin` 字段 |
+
+`components` 中 `kind` 的取值为 `skill`、`agent`、`mcp`、`hook`、`native_code`，或以扩展命名空间为前缀的 harness 专有种类；`class` 的取值为 `text`、`external`、`in_process`。
+
+构建工具可为表 16 中 `index` 以外类型的来源生成来源索引，以支持按 harness 检索可用的插件。
+
+本文件不规定检索接口。
+
+### 9.4 来源的限制
+
+非路径形式的插件引用，其来源应在 `sources` 中声明。构建工具不应从未声明的来源取得插件。
+
+某一插件依赖另一来源中的插件时，构建工具不应自动从该另一来源取得被依赖的插件。
+
+## 10 兼容性记录
+
+### 10.1 概述
+
+兼容性记录陈述某一插件的某一版本在某一 harness 的某一版本范围内的可用程度。
+
+兼容性记录独立于插件包。插件的作者、来源的维护者和第三方均可出具兼容性记录。
+
+### 10.2 字段
+
+兼容性记录是 `kind` 为 `CompatibilityRecord` 的文档，其字段见表 19。
+
+表 19 兼容性记录的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | |
+| `kind` | 字符串 | 必备 | `CompatibilityRecord` |
+| `plugin` | 对象 | 必备 | 含 `name`、`version`，以及可选的 `source`、`digest` |
+| `harness` | 对象 | 必备 | 含 `base`（harness 标识）和 `version`（本记录适用的版本范围） |
+| `result` | 字符串 | 必备 | 结论，见 10.3 |
+| `evidence` | 字符串 | 必备 | 证据等级，见 10.4 |
+| `components` | 数组 | 可选 | 各组件的状态，每项含 `kind`、`name`、`status`，以及可选的 `reason` |
+| `verification` | 对象 | `evidence` 为 `verified` 时必备 | 含 `harness_version`、`tool`、`date`，以及可选的 `report` |
+| `issuer` | 字符串 | 可选 | 出具方 |
+| `date` | 字符串 | 必备 | 出具日期，符合 RFC 3339 |
+
+`components` 中 `status` 的取值为：
+
+- `native`：组件不经转换即可用；
+- `converted`：组件经转换后可用，功能无损失；
+- `degraded`：组件可用，但部分功能不可用；
+- `unsupported`：组件不可用。
+
+`status` 为 `degraded` 或 `unsupported` 时应给出 `reason`。
+
+### 10.3 结论
+
+`result` 的取值为：
+
+- `native`：插件为该 harness 的原生插件，或该 harness 可直接加载，全部组件可用；
+- `convertible`：插件经转换后全部组件可用；
+- `partial`：至少一个组件可用，且至少一个组件为 `degraded` 或 `unsupported`；
+- `unsupported`：没有组件可用，或某一声明为 `essential` 的原生代码组件不可用。
+
+### 10.4 证据等级
+
+`evidence` 的取值为：
+
+- `declared`：依据插件作者的声明；
+- `derived`：依据插件的组件清单和 harness 描述按 10.5 推导；
+- `verified`：在该 harness 的实际版本上加载该插件并检查其组件后得出。
+
+同一插件版本和 harness 版本存在多条记录时，构建工具应采用证据等级最高的记录，等级由高到低为 `verified`、`derived`、`declared`。
+
+### 10.5 推导规则
+
+不存在适用的兼容性记录时，构建工具应按下列规则推导：
+
+a) 插件的包格式为目标 harness 的原生格式，或目标 harness 的描述声明其可直接加载 Agent Plugins 插件包且插件为该格式时，全部组件的状态为 `native`。
+
+b) 其他情况下，逐一判定各组件：
+
+1) 文本类和外部程序类的标准种类组件，依据 harness 描述中对该种类的支持情况（见 13.4），判定为 `native`、`converted`、`degraded` 或 `unsupported`；
+
+2) 原生代码组件，其声明的 `harness` 与目标 harness 相同且版本满足要求时为 `native`，否则为 `unsupported`；
+
+3) harness 专有组件，其所属 harness 与目标 harness 相同时为 `native`，否则为 `unsupported`。
+
+c) 依据各组件的状态按 10.3 得出结论。
+
+### 10.6 存放
+
+兼容性记录可内联于来源索引（见表 18），也可作为独立文档存放。构建工具宜允许使用者指定额外的兼容性记录存放位置。
+
+## 11 安全
+
+### 11.1 一般规定
+
+本章的字段表达对智能体的约束。
+
+本章所声明的约束在目标 harness 上不能被强制实施时，构建应失败，除非调用方在构建时明确允许降级。允许降级时，构建工具应在构建报告中将该约束的强制程度记录为 `advisory` 或 `unsupported`（见 11.3.4）。
+
+构建工具和适配器不应将未被强制实施的约束报告为已生效。
+
+凭证的值不应出现在本文件规定的任何文档以及构建产物中。
+
+### 11.2 凭证
+
+#### 11.2.1 声明
+
+`credentials` 为以凭证名称为键的映射。凭证名称应符合 4.4。每个值为凭证声明，其字段见表 20。
+
+表 20 凭证声明的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `type` | 字符串 | 必备 | `secret` 或 `oauth2` |
+| `subject` | 字符串 | 必备 | `user` 或 `agent`，见 11.2.2 |
+| `scopes` | 字符串数组 | 可选 | 所需的授权范围，仅适用于 `oauth2` |
+| `description` | 字符串 | 可选 | 用途说明 |
+
+`type` 为 `secret` 表示不透明的秘密值，例如 API 密钥或访问令牌。`type` 为 `oauth2` 表示按 RFC 6749 取得的访问令牌。
+
+凭证声明仅说明智能体需要何种凭证。凭证的取得、保管、轮换，以及访问控制的判定，不属于本文件的范围。
+
+#### 11.2.2 访问主体
+
+`subject` 为 `user` 表示智能体使用该凭证时代表发起任务的最终用户。`subject` 为 `agent` 表示智能体以其自身的身份使用该凭证。
+
+#### 11.2.3 引用
+
+凭证按名称引用。下列字段的值为凭证名称：
+
+- `model.credential` 以及 `models` 中各模型对象的 `credential`；
+- `mcp.<服务名>.credential`；
+- `memory.credential`；
+- `rag.sources[].credential`。
+
+所引用的凭证名称应在 `credentials` 中声明。构建工具应将引用未声明的凭证报告为错误。
+
+#### 11.2.4 凭证占位符
+
+凭证占位符的形式为 `${credential:<名称>}`。凭证占位符仅可出现于：
+
+- `mcp.<服务名>.env` 的值；
+- `mcp.<服务名>.headers` 的值；
+- `plugins[].with` 的值。
+
+凭证占位符出现于其他位置时，构建工具应报告错误。
+
+#### 11.2.5 处理要求
+
+构建产物不应包含凭证的值。适配器应在启动说明中列出各凭证的注入位置（见 13.7）；凭证的值由启动方在启动时提供。
+
+插件仅可取得其 `with` 中以占位符引用的凭证，以及其自身 MCP 服务配置所引用的凭证。
+
+轨迹不应包含凭证的值（见 15.3）。
+
+### 11.3 权限
+
+#### 11.3.1 声明
+
+`permissions` 对象的字段见表 21。
+
+表 21 `permissions` 对象的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `allow` | 字符串数组 | 可选 | 无需确认即可使用的工具 |
+| `ask` | 字符串数组 | 可选 | 须经用户确认方可使用的工具 |
+| `deny` | 字符串数组 | 可选 | 不得使用的工具 |
+| `default` | 字符串 | 可选 | 未匹配任何规则时的处理，`allow`、`ask`、`deny` 之一 |
+
+数组的每一项为一个工具模式。
+
+#### 11.3.2 工具模式
+
+工具模式取下列形式之一：
+
+a) 附录 B 规定的通用工具名，例如 `shell`；
+
+b) `mcp:<服务名>/<工具名>`，指智能体定义直接声明的、或名称在生效集合中唯一的 MCP 服务的工具；
+
+c) `mcp:<插件名>/<服务名>/<工具名>`，指某一插件所提供的 MCP 服务的工具；
+
+d) `native:<名称>`，指 harness 自有的工具名称。
+
+b) 和 c) 中的 `<工具名>` 可含通配符 `*`，匹配任意长度的字符序列。
+
+形式 d) 不具备跨 harness 的可移植性。目标 harness 不存在所指名称的工具时，适用 5.4 的规定。
+
+#### 11.3.3 判定
+
+对一次工具调用，按下列顺序判定：
+
+a) 与 `deny` 中任一模式匹配的，拒绝；
+
+b) 否则，与 `ask` 中任一模式匹配的，须经用户确认；
+
+c) 否则，与 `allow` 中任一模式匹配的，允许；
+
+d) 否则，按 `default` 处理；`default` 缺省时，由 harness 的缺省行为决定。
+
+在不具备向用户提问能力的运行方式下，须经用户确认的调用应按拒绝处理。
+
+#### 11.3.4 强制程度
+
+对 `permissions` 的每条规则，适配器应报告其强制程度：
+
+- `hard`：由 harness 的机制强制实施，被拒绝的工具不对模型可见，或其调用被阻止；
+- `advisory`：仅以指令的形式告知模型；
+- `unsupported`：不能表达。
+
+`deny` 和 `ask` 规则的强制程度不为 `hard` 时，适用 11.1 的规定。
+
+#### 11.3.5 子代理
+
+`permissions` 适用于智能体及其全部子代理。
+
+子代理定义的 `tools` 所允许的工具，不应包含其所属智能体被拒绝使用的工具。构建工具应将违反报告为错误。
+
+### 11.4 条件规则
+
+#### 11.4.1 声明
+
+`guardrails` 对象含 `policies` 数组。每一项为一条条件规则，其字段见表 22。
+
+表 22 条件规则的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `name` | 字符串 | 必备 | 规则的名称，在 `policies` 中唯一 |
+| `on` | 字符串数组 | 必备 | 适用的阶段，取值为 `request`、`tool_call`、`tool_result` |
+| `tools` | 字符串数组 | 可选 | 工具模式，仅适用于工具阶段；缺省表示全部工具 |
+| `check` | 对象 | 必备 | 含 `lang`（应为 `cel`）和 `expr`（CEL 表达式） |
+| `enforce` | 对象 | 必备 | 含 `action`（`ask` 或 `deny`）和可选的 `reason` |
+
+#### 11.4.2 求值
+
+`expr` 应为结果是布尔值的 CEL 表达式。表达式可使用下列变量：
+
+- `phase`：当前阶段；
+- `tool`：工具的名称，为通用工具名或 `mcp:` 形式的名称，仅工具阶段可用；
+- `args`：工具调用的参数，仅工具阶段可用；通用工具的规范化参数名见附录 B；
+- `result`：工具调用的结果，仅 `tool_result` 阶段可用；
+- `text`：用户输入的文本，仅 `request` 阶段可用。
+
+表达式的求值不应依赖当前事件以外的状态。
+
+表达式求值为 `true` 时，按 `enforce.action` 处理。求值出错时，应按 `deny` 处理。
+
+#### 11.4.3 与权限的关系
+
+条件规则只能在 `permissions` 的判定结果之上增加限制。对同一事件，最终处理取 `permissions` 的判定结果与各匹配条件规则的 `action` 中最严格者，由严到宽为拒绝、须经用户确认、允许。
+
+#### 11.4.4 强制程度
+
+条件规则须由 harness 能够在事件发生之前予以阻止的机制实施。目标 harness 不具备该机制时，适用 11.1 的规定。
+
+### 11.5 隔离
+
+`sandbox` 对象的字段见表 23。
+
+表 23 `sandbox` 对象的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `filesystem.write` | 字符串数组 | 可选 | 智能体可写入的路径；缺省表示仅工作目录可写 |
+| `filesystem.deny_read` | 字符串数组 | 可选 | 智能体不得读取的路径 |
+| `network.allowed_hosts` | 字符串数组 | 可选 | 智能体可访问的主机名；缺省表示不限制；空数组表示禁止网络访问 |
+
+`filesystem` 中的相对路径以智能体的工作目录为基准。`allowed_hosts` 的每一项为主机名，可以 `*.` 开头表示其全部子域。
+
+隔离可由 harness 自身的机制实施，也可由启动方依据启动说明实施（见 13.7）。二者均不能实施时，适用 11.1 的规定。
+
+## 12 可选模块
+
+### 12.1 概述
+
+本章规定的模块为实验性内容，不属于任何符合性等级的必备内容。
+
+目标 harness 不支持某一模块时，适用 5.4 的规定。
+
+### 12.2 记忆
+
+`memory` 对象声明智能体对跨会话记忆的使用，其字段见表 24。
+
+表 24 `memory` 对象的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `provider` | 字符串 | 必备 | `harness`，或某一已引用插件的名称 |
+| `scope` | 字符串 | 可选，缺省为 `session` | `session`、`user`、`shared` 之一 |
+| `access` | 字符串 | 可选，缺省为 `read_write` | `read` 或 `read_write` |
+| `credential` | 字符串 | 可选 | 访问记忆所用凭证的名称 |
+
+`provider` 为 `harness` 时，使用 harness 自身的记忆功能。`provider` 为插件名称时，该插件应在其清单扩展字段的 `provides` 中声明 `memory`。
+
+### 12.3 知识检索
+
+`rag` 对象声明智能体可检索的知识来源，其字段见表 25。
+
+表 25 `rag` 对象的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `provider` | 字符串 | 必备 | `harness`，或某一已引用插件的名称 |
+| `sources` | 数组 | 必备 | 知识来源，每项含 `name`、`uri`，以及可选的 `description`、`credential` |
+
+`provider` 为插件名称时，该插件应在其清单扩展字段的 `provides` 中声明 `rag`。
+
+## 13 适配器
+
+### 13.1 职责
+
+适配器承担下列职责：
+
+a) 描述其所支持的 harness；
+
+b) 探测运行环境中该 harness 的安装情况；
+
+c) 依据智能体定义生成构建产物；
+
+d) 提供启动该 harness 所需的信息；
+
+e) 将该 harness 的运行记录转换为运行结果和轨迹。
+
+下列事项不属于适配器的职责：凭证值的取得与保管；harness 自身机制之外的隔离的实施；模型服务的转接；用户界面。
+
+### 13.2 等级
+
+适配器分为三个等级，见表 26。高等级包含低等级的全部要求。
+
+表 26 适配器的等级
+
+| 等级 | 标识 | 应实现的内容 |
+|---|---|---|
+| 构建级 | `build` | `describe`、`probe`、`build` 操作 |
+| 执行级 | `exec` | 构建级的内容；启动说明中的无界面启动方式；`collect` 操作 |
+| 交互级 | `interactive` | 执行级的内容；13.9 规定的会话能力 |
+
+### 13.3 调用约定
+
+适配器应以可执行程序的形式提供。
+
+构建工具以 `<适配器> <操作>` 的形式调用适配器，其中 `<操作>` 为 `describe`、`probe`、`build`、`collect` 之一。
+
+适配器应从标准输入读取一个 JSON 文档作为输入，向标准输出写入一个 JSON 文档作为输出。供人阅读的诊断信息应写入标准错误输出。
+
+操作成功时，适配器应以状态 0 退出。操作失败时，适配器应以非 0 状态退出，并向标准输出写入形如 `{"error": {"code": …, "message": …}}` 的 JSON 文档。
+
+适配器不应要求交互式输入。除 `build` 和 `collect` 操作向其输入所指定的目录写入文件外，适配器不应修改文件系统中的其他位置。
+
+适配器不应读取、请求或输出凭证的值。
+
+### 13.4 `describe` 操作
+
+`describe` 操作无输入，输出 harness 描述。harness 描述是 `kind` 为 `HarnessDescriptor` 的文档，其字段见表 27。
+
+表 27 harness 描述的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | |
+| `kind` | 字符串 | 必备 | `HarnessDescriptor` |
+| `adapter` | 对象 | 必备 | 含适配器的 `name`、`version` |
+| `harness` | 对象 | 必备 | 含 `base`（harness 标识）、`display_name`、`versions`（本适配器支持的版本范围），以及可选的 `namespace`（该 harness 的扩展命名空间，见 17.2） |
+| `levels` | 字符串数组 | 必备 | 本适配器达到的等级，取值见表 26 |
+| `plugins` | 对象 | 必备 | 见下 |
+| `components` | 对象 | 必备 | 见下 |
+| `tools` | 数组 | 必备 | 见下 |
+| `sandbox` | 对象 | 必备 | 含布尔字段 `filesystem`、`network`，表示 harness 自身能否实施相应的隔离 |
+| `credentials` | 对象 | 必备 | 含 `injection`，为所支持的注入方式的数组，取值为 `env`、`header`、`store` |
+| `models` | 对象 | 可选 | 含 `providers`（所支持的模型提供方）和 `custom_endpoint`（布尔） |
+| `modules` | 对象 | 可选 | 含布尔字段 `memory`、`rag` |
+| `presets` | 字符串数组 | 可选 | 可用的预设名称 |
+| `session_log` | 对象 | 可选 | 含 `format`，为该 harness 运行记录格式的标识 |
+
+`plugins` 对象的字段：
+
+- `format`：该 harness 原生插件的包格式标识；
+- `source_types`：该 harness 可直接使用的来源类型（见表 16）；
+- `namespacing`：布尔，是否支持插件命名空间（见 7.9.2）；
+- `agent_plugins`：布尔，是否可直接加载 Agent Plugins 插件包；
+- `pinning`：布尔，是否具有固定插件版本的机制。
+
+`components` 对象以标准组件种类为键，取值如下：
+
+- `skills`、`agents`：`native`、`converted`、`unsupported` 之一；
+- `mcp`：含 `support`（同上）和 `transports`（所支持的传输方式）；
+- `hooks`：含 `support`（同上）和 `events`（所支持的事件名称，见表 10）；
+- `native_code`：布尔，该 harness 是否存在原生代码组件。
+
+`tools` 数组的每一项对应一个通用工具名，含：
+
+- `name`：通用工具名（见附录 B）；
+- `native`：该 harness 中对应的工具名称的数组；为空表示该 harness 不提供此工具；
+- `deny`：拒绝该工具的强制程度（见 11.3.4）；
+- `ask`：要求确认的强制程度。
+
+harness 描述的内容应与适配器的实际行为一致。
+
+### 13.5 `probe` 操作
+
+`probe` 操作无输入，输出含下列字段的对象：
+
+- `installed`：布尔，运行环境中是否已安装该 harness；
+- `version`：已安装的版本；
+- `executable`：可执行程序的路径；
+- `ready`：布尔，该 harness 是否已具备运行条件；
+- `detail`：对未具备运行条件的原因的说明。
+
+### 13.6 `build` 操作
+
+`build` 操作的输入含下列字段：
+
+- `agent`：经构建工具校验并解析后的智能体定义，其中的相对路径已替换为绝对路径；
+- `plugins`：已解析的插件的数组，每项含 `ref`、`name`、`version`、`revision`、`digest`、`with`，以及 `mode`；
+- `output_dir`：输出目录的绝对路径；
+- `options`：含 `allow_advisory`（布尔，是否允许 11.1 所述的降级）。
+
+`mode` 为 `passthrough` 时，该项另含 `source`，适配器按 8.4 a) 处理。`mode` 为 `package` 时，该项另含 `path`，为本地的 Agent Plugins 插件包目录，适配器据此生成目标 harness 的配置。
+
+适配器应将构建产物写入 `output_dir`，并在其中生成启动说明 `launch.json`（见 13.7）。
+
+`build` 操作的输出含下列字段：
+
+- `files`：所生成文件的相对路径的数组；
+- `items`：处理结果条目的数组（见 14.3）。
+
+对输入中未能按其语义生效的每一项内容，适配器应在 `items` 中给出相应条目。
+
+### 13.7 启动说明
+
+启动说明是 `kind` 为 `LaunchSpec` 的文档，其字段见表 28。
+
+表 28 启动说明的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | |
+| `kind` | 字符串 | 必备 | `LaunchSpec` |
+| `interactive` | 对象 | 可选 | 含 `command`（字符串数组），以该 harness 自身界面启动的命令 |
+| `headless` | 对象 | 执行级必备 | 含 `command`（字符串数组）和 `prompt`（`argument` 或 `stdin`，任务文本的传入方式） |
+| `session` | 对象 | 交互级必备 | 含 `protocol` 和 `command`，见 13.9 |
+| `env` | 对象 | 可选 | 启动时应设置的环境变量；值为 `{"value": …}` 或 `{"credential": <名称>}` |
+| `credentials` | 数组 | 可选 | 凭证的注入位置，每项含 `name`、`injection`（`env`、`header`、`store` 之一）和 `target` |
+| `sandbox` | 对象 | 可选 | 含 `enforced_by`（`harness` 或 `launcher`）和 `policy`（11.5 规定的对象） |
+| `session_log` | 对象 | 执行级必备 | 含 `paths`（运行记录文件的路径模式）和 `format` |
+
+`command` 中的路径相对于输出目录。
+
+`sandbox.enforced_by` 为 `launcher` 时，启动方应在启动 harness 之前按 `policy` 实施隔离；启动方不能实施时，不应启动。
+
+### 13.8 `collect` 操作
+
+`collect` 操作的输入含下列字段：
+
+- `output_dir`：构建产物所在目录；
+- `workspace`：运行时的工作目录；
+- `started_at`、`finished_at`：运行的起止时间，符合 RFC 3339；
+- `exit_status`：harness 进程的退出状态；
+- `stdout`、`stderr`：保存 harness 标准输出和标准错误输出的文件的路径；
+- `cancelled`：布尔，运行是否被启动方取消；
+- `result_dir`：适配器写入轨迹文件的目录；
+- `redact`：智能体定义中 `trajectory.redact` 的值（见 15.4）；
+- `subject`：可选，本次运行的访问主体，含 `type` 和 `id`（见 15.2）。
+
+`collect` 操作的输出含下列字段：
+
+- `result`：含 `status`、`output`（最终的文本输出），以及可选的 `usage`（含 `input_tokens`、`output_tokens`）；
+- `trajectory`：所生成轨迹文件的路径（见第 15 章）。智能体定义的 `trajectory.record` 为 `false` 时省略。
+
+`status` 的取值为：
+
+- `completed`：任务已完成；
+- `failed`：任务因错误未能完成；
+- `incomplete`：任务因达到 `limits` 所规定的限额或等待用户输入而中止；
+- `cancelled`：任务被取消。
+
+### 13.9 交互级
+
+交互级的适配器应使启动方能够：
+
+a) 在同一会话内进行多轮任务；
+
+b) 以流的方式接收输出；
+
+c) 接收 harness 向用户提出的问题（包括 11.3 规定的确认请求），并回传答复；
+
+d) 取消进行中的任务；
+
+e) 恢复先前的会话。
+
+实现上述能力所用的协议宜为 Agent Client Protocol。启动说明的 `session.protocol` 应给出所用协议的标识，`session.command` 应给出以该协议启动 harness 的命令。
+
+## 14 构建报告
+
+### 14.1 概述
+
+构建成功时，构建工具应生成构建报告。构建报告记录本次构建的输入、所解析的插件，以及智能体定义中各项内容的处理结果。
+
+### 14.2 字段
+
+构建报告是 `kind` 为 `BuildReport` 的文档，其字段见表 29。
+
+表 29 构建报告的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | |
+| `kind` | 字符串 | 必备 | `BuildReport` |
+| `agent` | 对象 | 必备 | 含 `name`、`publisher`、`version`（如有）和 `digest` |
+| `inputs` | 数组 | 必备 | 构建所读取的定义根目录内的文件，每项含 `path`、`sha256` |
+| `harness` | 对象 | 必备 | 含 `base` 和 `version`（探测到的版本） |
+| `adapter` | 对象 | 必备 | 含 `name`、`version` |
+| `tool` | 对象 | 必备 | 构建工具的 `name`、`version` |
+| `plugins` | 数组 | 必备 | 见下 |
+| `items` | 数组 | 必备 | 处理结果条目，见 14.3 |
+| `created_at` | 字符串 | 必备 | 符合 RFC 3339 |
+
+`agent.digest` 为 `inputs` 所列文件集合的摘要（见 4.7）。
+
+`plugins` 的每一项含：
+
+- `ref`、`name`；
+- `version`、`revision`（如有）、`digest`：实际使用的版本、提交标识和内容摘要；
+- `mode`：`passthrough`、`converted` 或 `skipped`；
+- `result`、`evidence`：所采用的兼容性结论及其证据等级。
+
+### 14.3 处理结果条目
+
+处理结果条目的字段见表 30。
+
+表 30 处理结果条目的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `subject` | 字符串 | 必备 | 条目所指的内容，见下 |
+| `outcome` | 字符串 | 必备 | `applied`、`degraded` 或 `skipped` |
+| `enforcement` | 字符串 | 第 11 章的内容必备 | `hard`、`advisory` 或 `unsupported` |
+| `reason` | 字符串 | `outcome` 不为 `applied` 时必备 | 原因 |
+
+`subject` 取下列形式之一：
+
+a) 以 `#` 开头、符合 RFC 6901 的 JSON 指针，指向智能体定义中的字段，例如 `#/permissions/deny/0`；
+
+b) `plugin:<插件名>#<组件种类>/<组件名>`，指向某一插件中的组件。
+
+构建报告的 `items` 应包含：
+
+a) 智能体定义中 `outcome` 不为 `applied` 的每一项内容；
+
+b) 各插件中 `outcome` 不为 `applied` 的每一个组件；
+
+c) 第 11 章所规定字段中的每一条规则，无论其 `outcome` 为何。
+
+## 15 轨迹
+
+### 15.1 格式
+
+轨迹应符合 ATIF v1.8。
+
+### 15.2 扩展数据
+
+轨迹文档的 `extra` 对象应包含键 `dev.agent-spec`，其值的字段见表 31。
+
+表 31 轨迹扩展数据的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `agent` | 对象 | 必备 | 含 `name`、`publisher`、`version`（如有）和 `digest`，与构建报告一致 |
+| `harness` | 对象 | 必备 | 含 `base`、`version` |
+| `adapter` | 对象 | 必备 | 含 `name`、`version` |
+| `fidelity` | 字符串 | 必备 | 见下 |
+| `subject` | 对象 | 可选 | 含 `type`（`user` 或 `agent`）和 `id` |
+
+`fidelity` 的取值为：
+
+- `full`：轨迹包含全部模型消息、工具调用及其结果；
+- `partial`：轨迹缺少上述某一类内容；
+- `observed`：轨迹由界面输出推断而得。
+
+### 15.3 内容要求
+
+轨迹不应包含凭证的值。
+
+`subject.id` 应为不透明的标识，不应为可直接识别自然人身份的信息。
+
+### 15.4 智能体定义中的设置
+
+`trajectory` 对象可包含下列字段：
+
+- `record`：布尔，缺省为 `true`，是否生成轨迹；
+- `redact`：字符串数组，每一项为一个正则表达式；轨迹中与之匹配的文本应在写入前被替换。
+
+## 16 评测
+
+### 16.1 引用
+
+智能体定义的 `eval` 字段为一个相对路径或相对路径的数组，每一项指向一个评测套件文档。
+
+评测套件不引用智能体。同一评测套件可用于多个智能体。
+
+### 16.2 评测套件
+
+评测套件是 `kind` 为 `EvalSuite` 的文档，其字段见表 32。
+
+表 32 评测套件的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | |
+| `kind` | 字符串 | 必备 | `EvalSuite` |
+| `name` | 字符串 | 必备 | 套件的名称 |
+| `description` | 字符串 | 可选 | |
+| `dataset` | 字符串 | 必备 | 指向用例文件的相对路径 |
+| `matrix` | 对象 | 可选 | 含 `harnesses`（harness 标识的数组）和 `models`（模型标识的数组） |
+| `evaluators` | 数组 | 必备 | 评估器，至少一项 |
+| `gates` | 对象 | 可选 | 含 `min_pass_rate`（0 至 1 之间的数） |
+
+用例文件为 JSON Lines 格式，每行为一个对象，含 `id`（在文件内唯一）和 `input`（任务文本），以及可选的 `expected` 和 `files`。
+
+`matrix` 给出时，套件应对其中 harness 与模型的每一种组合分别运行。
+
+评估器含 `name`、`type`，以及由 `type` 决定的其他字段。`type` 的取值见表 33。表 33 之外的类型应以扩展命名空间为前缀命名。
+
+表 33 评估器的类型
+
+| `type` 的值 | 其他字段 | 含义 |
+|---|---|---|
+| `script` | `command` | 执行命令。命令从标准输入读取含用例和轨迹文件路径的 JSON 文档，向标准输出写入含 `passed`（布尔）和可选 `score`（0 至 1 之间的数）的 JSON 文档 |
+| `llm_rubric` | `model`、`rubric` | 由所指定的模型依据评分标准对运行结果评分 |
+| `trajectory_match` | `tools` | 检查轨迹中是否依次出现与所列工具模式匹配的工具调用 |
+
+### 16.3 评测结果
+
+评测结果是 `kind` 为 `EvalResult` 的文档，其字段见表 34。
+
+表 34 评测结果的字段
+
+| 字段 | 类型 | 必备性 | 说明 |
+|---|---|---|---|
+| `spec_version` | 字符串 | 必备 | |
+| `kind` | 字符串 | 必备 | `EvalResult` |
+| `suite` | 对象 | 必备 | 含 `name`、`digest` |
+| `agent` | 对象 | 必备 | 含 `name`、`publisher`、`version`（如有）和 `digest` |
+| `harness` | 对象 | 必备 | 含 `base`、`version` |
+| `model` | 字符串 | 可选 | 模型标识 |
+| `cases` | 数组 | 必备 | 每项含 `id`、`status`、`passed`、`scores`，以及可选的 `trajectory` |
+| `summary` | 对象 | 必备 | 含 `total`、`passed`、`pass_rate` |
+| `gates_passed` | 布尔 | `gates` 给出时必备 | 是否满足通过条件 |
+| `created_at` | 字符串 | 必备 | 符合 RFC 3339 |
+
+`cases` 中的 `status` 为该用例的运行状态（见 13.8）；`scores` 为以评估器名称为键、以评分为值的映射；`trajectory` 为该用例轨迹文件的路径或摘要。
+
+## 17 扩展与版本
+
+### 17.1 版本
+
+#### 17.1.1 版本号
+
+本文件的版本号由主版本号、次版本号和修订号组成，形如 `主.次.修订`。各部分递增的条件见表 35。
+
+表 35 版本号的递增条件
+
+| 部分 | 递增的条件 |
+|---|---|
+| 修订号 | 修改不改变任何文档是否符合本文件，也不改变符合的文档的处理结果。包括文字更正、澄清、示例和资料性内容的修改 |
+| 次版本号 | 主版本号不为 0 时：修改是向后兼容的增补，即符合上一版本的文档仍符合新版本，且处理结果不变。主版本号为 0 时：修改改变了文档是否符合本文件或其处理结果，包括不兼容的修改 |
+| 主版本号 | 主版本号不为 0 时的不兼容修改，即存在符合上一版本的文档不再符合新版本，或其处理结果发生改变 |
+
+某一部分递增时，其后各部分归零。
+
+#### 17.1.2 草案与发布
+
+每个版本的状态为草案或已发布，记录于修订记录。草案可不变更版本号而修改。版本一经发布，其内容不再修改；其后的任何修改均应按表 35 递增版本号。
+
+#### 17.1.3 文档中的版本标识
+
+文档的 `spec_version` 字段由主版本号和次版本号构成，形如 `"主.次"`，不含修订号。
+
+注：修订号的递增不改变文档的有效性，文档无须因此修改。
+
+构建工具遇到其不支持的 `spec_version` 时，应报告错误，不应按其他版本处理该文档。
+
+#### 17.1.4 主版本号为 0 的版本
+
+主版本号为 0 的各次版本之间不保证兼容。
+
+1.0.0 版的发布宜满足下列条件：
+
+a) 附录 A 的每项要求均有对应的一致性测试；
+
+b) 适配器的每个等级均有至少两个 harness 的适配器通过相应的测试；
+
+c) 本文件所规定各类文档的机器可读模式已发布。
+
+### 17.2 扩展字段
+
+本文件规定的文档可含 `extensions` 字段。`extensions` 为以扩展命名空间为键的映射，每个值为一个对象。
+
+扩展命名空间应为其归属方所控制的域名的反向形式。
+
+构建工具对其不识别的扩展命名空间，不应赋予语义，也不应因其存在而报告错误。
+
+适配器可读取以其 harness 的扩展命名空间为键的内容。该命名空间应在 harness 描述的 `harness.namespace` 字段中给出。
+
+不满足附录 D.11 所述准入条件的 harness 设置，应置于 `extensions` 中，不作为本文件的字段。
+
+### 17.3 未知字段
+
+除 `extensions` 的内容外，本文件规定的各对象不应包含本文件未规定的字段。构建工具应将其报告为错误。
+
+## 18 符合性
+
+### 18.1 符合性对象
+
+本文件规定四类符合性对象：文档、构建工具、适配器、来源索引。
+
+各类对象应满足的要求见附录 A。
+
+### 18.2 文档
+
+符合本文件的文档，应满足本文件对其 `kind` 所对应文档类型规定的结构和约束。
+
+### 18.3 构建工具
+
+符合本文件的构建工具，应：
+
+a) 按 5.3 规定的顺序处理智能体定义；
+
+b) 实现附录 A 中适用对象为构建工具的全部要求；
+
+c) 能够调用符合 13.3 的适配器。
+
+### 18.4 适配器
+
+符合本文件的适配器，应满足附录 A 中适用对象为适配器、且等级不高于其所声明等级的全部要求。
+
+适配器应在 harness 描述的 `levels` 中声明其达到的等级。
+
+### 18.5 来源索引
+
+符合本文件的来源索引，应满足 9.3 的规定，且其中每个版本条目的 `digest` 和 `components` 与 `location` 所指的插件包一致。
+
+### 18.6 符合性声明
+
+符合性声明应指明本文件的版本、符合性对象的类别；对适配器，还应指明等级以及所针对的 harness 及其版本范围。
+
+## 附录 A（规范性）符合性要求清单
+
+表 A.1 列出可检验的要求。"对象"一栏中，D 表示文档，T 表示构建工具，A 表示适配器（其后注明最低等级），S 表示来源索引。
+
+表 A.1 符合性要求
+
+| 编号 | 条款 | 要求 | 对象 |
+|---|---|---|---|
+| GEN-01 | 4.2 | YAML 文档中 `on`、`off`、`yes`、`no` 解析为字符串 | T |
+| GEN-02 | 4.5 | 拒绝解析结果位于定义根目录之外的路径 | T |
+| GEN-03 | 5.3 | 任一步骤失败时终止，不生成表示成功的构建报告 | T |
+| GEN-04 | 5.4 | 未按语义生效的内容均记录于构建报告 | T、A（构建级） |
+| GEN-05 | 17.1.3 | 遇到不支持的 `spec_version` 时报告错误 | T |
+| GEN-06 | 17.2 | 不因不识别的扩展命名空间报告错误 | T |
+| GEN-07 | 17.3 | 将未规定的字段报告为错误 | T |
+| DEF-01 | 6.2 | 顶层字段限于表 1 所列 | D |
+| DEF-02 | 6.3 | `name`、`publisher` 符合 4.4；`version` 符合 4.6 | D |
+| DEF-03 | 6.4 | `harness.version` 不满足时构建失败 | T |
+| DEF-04 | 6.4 | `hermetic` 为 `true` 时不加载宿主环境中的既有配置 | A（构建级） |
+| DEF-05 | 6.4 | `plugin_only` 为 `true` 时拒绝直接声明的组件 | T |
+| DEF-06 | 6.4 | 不支持所指定的预设时构建失败 | A（构建级） |
+| DEF-07 | 6.6 | `instructions` 与 `instructions_file` 不同时出现 | D |
+| DEF-08 | 6.5 | 不支持所指定的模型或服务地址时构建失败 | A（构建级） |
+| CMP-01 | 7.3 | 构建产物包含技能目录的全部文件并保持其相对位置和可执行权限 | T、A（构建级） |
+| CMP-02 | 7.4 | 子代理定义含 `name` 和 `description` | D |
+| CMP-03 | 7.5 | `enabled` 为 `false` 的 MCP 服务不出现于构建产物 | A（构建级） |
+| CMP-04 | 7.6.2 | 表 10 以外的事件按 5.4 记录 | T、A（构建级） |
+| CMP-05 | 7.7 | 智能体定义不直接声明原生代码组件 | D |
+| CMP-06 | 7.9.2 | 不支持插件命名空间时，同名组件导致构建失败并报告冲突双方 | T |
+| CMP-07 | 7.9.2 | 不以覆盖、重命名或择一的方式消解名称冲突 | T、A（构建级） |
+| PLG-01 | 8.3 | `ref` 中的来源名为 `sources` 的键 | D |
+| PLG-02 | 8.3 | `enabled` 为 `false` 的插件的组件不出现于构建产物 | T、A（构建级） |
+| PLG-03 | 8.4 | 原样交付时不修改插件包的内容 | T、A（构建级） |
+| PLG-04 | 8.4 | 转换仅限文本类和外部程序类的标准种类组件 | T |
+| PLG-05 | 8.4 | 插件不可用且非 `optional` 时构建失败 | T |
+| PLG-06 | 8.4 | 不以运行时启动另一 harness 的方式提供进程内代码类组件 | T、A（构建级） |
+| PLG-07 | 8.5 | 未给出版本时记录所取得的版本并发出警告 | T |
+| PLG-08 | 8.5 | harness 具有固定机制时写入所固定的版本 | A（构建级） |
+| PLG-09 | 8.6 | 依据配置项声明校验 `with` | T |
+| PLG-10 | 8.6 | `sensitive` 配置项的值为凭证占位符，且不进入文本类组件 | T、A（构建级） |
+| SRC-01 | 9.2 | 不支持的来源类型报告为错误 | T |
+| SRC-02 | 9.4 | 不从未声明的来源取得插件 | T |
+| SRC-03 | 9.3 | 版本条目的 `digest`、`components` 与插件包一致 | S |
+| COM-01 | 10.2 | `degraded`、`unsupported` 状态给出 `reason` | D |
+| COM-02 | 10.4 | 多条记录并存时采用证据等级最高者 | T |
+| COM-03 | 10.5 | 无适用记录时按 10.5 推导 | T |
+| SEC-01 | 11.1 | 约束不能强制实施且未允许降级时构建失败 | T、A（构建级） |
+| SEC-02 | 11.1 | 不将未强制实施的约束报告为已生效 | T、A（构建级） |
+| SEC-03 | 11.1 | 构建产物不含凭证的值 | T、A（构建级） |
+| SEC-04 | 11.2.3 | 引用未声明的凭证报告为错误 | T |
+| SEC-05 | 11.2.4 | 凭证占位符出现于允许位置之外时报告错误 | T |
+| SEC-06 | 11.3.3 | 判定顺序为拒绝、确认、允许、缺省 | A（构建级） |
+| SEC-07 | 11.3.3 | 不能向用户提问时，须确认的调用按拒绝处理 | A（执行级） |
+| SEC-08 | 11.3.4 | 报告每条规则的强制程度 | A（构建级） |
+| SEC-09 | 11.3.5 | 子代理的工具不含其所属智能体被拒绝的工具 | T |
+| SEC-10 | 11.4.2 | 条件规则求值出错时按拒绝处理 | A（构建级） |
+| SEC-11 | 11.5 | 隔离不能实施时适用 11.1 | T、A（构建级） |
+| ADP-01 | 13.3 | 以标准输入输出交换 JSON 文档，成功时以状态 0 退出 | A（构建级） |
+| ADP-02 | 13.3 | 不要求交互式输入，不修改输入所指定目录以外的位置 | A（构建级） |
+| ADP-03 | 13.3 | 不读取、请求或输出凭证的值 | A（构建级） |
+| ADP-04 | 13.4 | harness 描述与适配器的实际行为一致 | A（构建级） |
+| ADP-05 | 13.6 | 在输出目录生成 `launch.json` | A（构建级） |
+| ADP-06 | 13.7 | 启动说明含无界面启动方式和运行记录位置 | A（执行级） |
+| ADP-07 | 13.8 | `collect` 输出运行状态和轨迹 | A（执行级） |
+| ADP-08 | 13.9 | 提供 13.9 所列会话能力 | A（交互级） |
+| RPT-01 | 14.2 | 构建报告记录各插件实际使用的版本和摘要 | T |
+| RPT-02 | 14.3 | 第 11 章的每条规则均有条目并注明强制程度 | T |
+| TRJ-01 | 15.1 | 轨迹符合 ATIF v1.8 | A（执行级） |
+| TRJ-02 | 15.2 | 轨迹含 `extra["dev.agent-spec"]` 及其必备字段 | A（执行级） |
+| TRJ-03 | 15.3 | 轨迹不含凭证的值 | A（执行级） |
+| TRJ-04 | 15.4 | 与 `redact` 匹配的文本在写入前被替换 | T、A（执行级） |
+| EVL-01 | 16.2 | 对 `matrix` 的每一种组合分别运行 | T |
+| EVL-02 | 16.3 | 评测结果含智能体和 harness 的标识、版本与摘要 | T |
+
+## 附录 B（规范性）通用工具名
+
+表 B.1 规定通用工具名及其规范化参数。
+
+表 B.1 通用工具名
+
+| 通用工具名 | 含义 | 规范化参数 |
+|---|---|---|
+| `shell` | 执行命令行命令 | `command`：命令文本 |
+| `file_read` | 读取文件内容 | `path`：文件路径 |
+| `file_write` | 创建或整体覆盖文件 | `path`：文件路径 |
+| `file_edit` | 修改文件的部分内容 | `path`：文件路径 |
+| `file_search` | 按名称或内容查找文件 | `pattern`：查找条件 |
+| `web_fetch` | 取得指定地址的内容 | `url`：地址 |
+| `web_search` | 执行网络搜索 | `query`：查询文本 |
+| `subagent` | 向子代理委派任务 | `agent`：子代理的名称 |
+
+适配器应在 harness 描述中给出各通用工具名在其 harness 中所对应的工具（见 13.4）。
+
+条件规则（11.4）对通用工具求值时，适配器宜以表 B.1 的规范化参数名提供 `args`。适配器不能提供规范化参数时，应在 harness 描述中说明。
+
+## 附录 C（资料性）与相关规范的关系
+
+### C.1 概述
+
+表 C.1 列出本文件与相关规范的关系。
+
+表 C.1 与相关规范的关系
+
+| 规范 | 所规定的内容 | 本文件的处理 |
+|---|---|---|
+| Agent Skills | 技能的格式 | 规范性引用 |
+| Model Context Protocol | 智能体与工具、数据之间的协议 | 规范性引用 |
+| Agent Plugins | 插件包的格式，含技能和 MCP 服务配置 | 规范性引用；本文件的补充内容置于其扩展位 |
+| ATIF | 轨迹的格式 | 规范性引用；本文件的补充内容置于其 `extra` |
+| Agent Client Protocol | 客户端与智能体之间的会话协议 | 推荐用于交互级适配器 |
+| Unified Harness Protocol | 应用程序调用运行中的 harness 的协议 | 不引用；可相互导入导出，见 C.2 |
+
+### C.2 与 Unified Harness Protocol 的对应
+
+Unified Harness Protocol 规定应用程序如何向运行中的 harness 提交任务。本文件规定智能体如何被定义和构建。二者的对象存在表 C.2 所示的对应关系，可据此在智能体定义与该协议的 harness 配置对象之间转换。
+
+表 C.2 字段对应
+
+| 本文件 | Unified Harness Protocol 的 harness 对象 |
+|---|---|
+| `name` | `name` |
+| `harness.base` | `base` |
+| `model.name` | `defaultModel` |
+| `instructions` | `systemPrompt` |
+| `skills` | `skills` |
+| `mcp` 中的远程服务 | `mcpServers` |
+| `plugins`（经转换为 Agent Plugins 插件包） | `plugins` |
+| `permissions.deny` | `disabledTools` |
+| `limits.max_steps` | `maxStep` |
+| `limits.timeout_seconds` | `timeoutSeconds` |
+
+下列内容在该协议的 harness 对象中没有对应：钩子、子代理定义、原生代码组件、`credentials`、`guardrails`、`sandbox`、`permissions` 中的 `allow` 和 `ask`。转换时这些内容丢失，应予报告。
+
+### C.3 各 harness 的原生插件
+
+表 C.3 列出本文件编写时所了解的各 harness 原生插件的组成，供理解第 7 章的分类。表中内容未经一致性测试验证。
+
+表 C.3 原生插件的组成
+
+| 组件 | Agent Plugins 1.0.0 | Claude Code | Codex | Pi | DeepSeek Harness |
+|---|---|---|---|---|---|
+| 技能 | 有 | 有 | 有 | 有 | 有 |
+| 子代理定义 | 无 | 有 | 无 | 无 | 有 |
+| MCP 服务 | 有 | 有 | 有 | 不内置 | 有 |
+| 命令型钩子 | 无 | 有 | 有 | 无 | 部分事件 |
+| 进程内代码 | 无 | 有（mod） | 无 | 有（extensions） | 有（插件行） |
+| 插件标识的形式 | — | `名称@来源` | `名称@来源` | 包名 | 包名 |
+
+## 附录 D（资料性）设计理由
+
+### D.1 引用既有规范
+
+技能、MCP 服务配置、插件包和轨迹已有公开规范，并已被多个 harness 采用。另行规定同类格式会使同一内容出现两种表示，增加转换环节。本文件因此引用这些规范，并将补充内容置于其预留的扩展位，使携带本文件扩展内容的文档仍可被只实现原规范的程序处理。
+
+### D.2 组件按使用方式分类
+
+各 harness 的插件所含组件种类不同，但 harness 使用组件的方式只有三种：交给模型读取、作为外部程序调用、加载进自身进程。组件能否用于另一 harness 取决于这一点，而不取决于其名称。按使用方式分类，使兼容性可以逐个组件推导。
+
+### D.3 进程内代码只作声明
+
+进程内代码依赖 harness 的专有编程接口。为其规定统一接口，需要各 harness 实现该接口，本文件无法保证这一点。本文件因此只规定其声明，使兼容性判定、安全审查和界面提示有据可依。
+
+### D.4 不以运行时转接实现跨 harness
+
+使进程内代码在另一 harness 上可用的唯一办法，是在运行时另行启动其原属的 harness 并转接调用。这使一个插件的运行依赖另一套 harness，部署和排错成本高，本文件不采用。
+
+### D.5 不设独立的锁定文件
+
+各 harness 已有固定插件版本的机制。智能体定义给出确切版本，适配器将其写入 harness 的机制，构建报告记录实际使用的版本和摘要，已能满足可复现的需要。
+
+### D.6 适配器为可执行程序
+
+以可执行程序和 JSON 文档作为接口，使适配器可用任何语言编写，其故障不影响构建工具，并可独立发布和测试。适配器只承担与 harness 相关的工作；凭证、隔离、界面由调用方承担，使各适配器不必重复实现。
+
+### D.7 权限采用三级
+
+多个 harness 以允许、须经确认、拒绝三种处理表达工具权限。采用同样的三级，使声明可以直接对应到 harness 的机制。
+
+### D.8 安全约束不能实施时构建失败
+
+约束被声明却未被实施，而声明方并不知情，是最坏的结果。本文件因此规定缺省失败，降级须由调用方明确允许，并记录于构建报告。
+
+### D.9 兼容性记录独立于插件包
+
+多数插件在编写时未考虑其他 harness，其作者不会提供相应的兼容性声明。兼容性记录独立于插件包，使来源的维护者和第三方可以为既有插件出具记录，而不必修改插件。
+
+### D.10 工作流字段保留
+
+已有 harness 将工作流作为一种组件提供，其格式各不相同。在研究这些格式之前规定工作流的结构，有可能与之冲突。本版本因此仅保留该字段。
+
+### D.11 字段的准入条件
+
+一项设置成为本文件的字段，宜同时满足下列条件：其含义可不依赖具体的 harness 而表述；至少有两个 harness 原生支持；可由一致性测试检验。不满足的设置置于 `extensions`。
+
+## 附录 E（资料性）示例
+
+### E.1 智能体定义
+
+```yaml
+spec_version: "0.2"
+name: code-guardian
+publisher: example-org
+version: 0.2.0
+description: 审查代码变更的安全性与结构问题
+
+harness:
+  base: claude-code
+  version: ">=2.1.300"
+  hermetic: true
+
+model:
+  name: example-provider/example-model
+  credential: model-key
+
+instructions_file: AGENTS.md
+
+limits:
+  max_steps: 80
+  timeout_seconds: 1800
+
+skills:
+  - skills/diff-audit
+
+mcp:
+  github:
+    type: streamable-http
+    url: https://mcp.example.com/github
+    credential: github
+
+sources:
+  official:
+    type: claude-marketplace
+    url: https://github.com/example-org/plugins
+  npm:
+    type: npm
+
+plugins:
+  - ref: commit-commands@official
+    version: 1.2.0
+  - ref: pi-ast-tools@npm
+    version: 0.3.0
+    optional: true
+
+credentials:
+  model-key:
+    type: secret
+    subject: agent
+  github:
+    type: oauth2
+    subject: user
+    scopes: [repo:read]
+
+permissions:
+  allow: [file_read, file_search, "mcp:github/get_*"]
+  ask: [shell]
+  deny: [web_search, "mcp:github/delete_*"]
+
+guardrails:
+  policies:
+    - name: no-force-push
+      on: [tool_call]
+      tools: [shell]
+      check:
+        lang: cel
+        expr: "args.command.contains('push --force')"
+      enforce:
+        action: deny
+        reason: 禁止强制推送
+
+sandbox:
+  filesystem:
+    deny_read: ["~/.ssh"]
+  network:
+    allowed_hosts: [mcp.example.com, api.example.com]
+
+eval: evals/review.yaml
+```
+
+### E.2 兼容性记录
+
+```yaml
+spec_version: "0.2"
+kind: CompatibilityRecord
+plugin:
+  name: pi-ast-tools
+  version: 0.3.0
+harness:
+  base: claude-code
+  version: ">=2.1.0"
+result: partial
+evidence: derived
+components:
+  - kind: skill
+    name: ast-outline
+    status: converted
+  - kind: native_code
+    name: extensions/ast.ts
+    status: unsupported
+    reason: 该组件针对 pi，不能加载进 claude-code 的进程
+date: "2026-12-01T00:00:00Z"
+```
+
+### E.3 构建报告的处理结果条目
+
+```json
+{
+  "items": [
+    { "subject": "#/permissions/deny/0", "outcome": "applied", "enforcement": "hard" },
+    { "subject": "#/permissions/ask/0", "outcome": "applied", "enforcement": "hard" },
+    { "subject": "plugin:pi-ast-tools#native_code/extensions/ast.ts", "outcome": "skipped",
+      "reason": "该组件针对 pi" }
+  ]
+}
+```
+
+## 附录 F（资料性）与 0.1.0 版的差异
+
+表 F.1 列出本文件相对于 0.1.0 版的主要变化。
+
+表 F.1 与 0.1.0 版的差异
+
+| 0.1.0 版 | 本文件 | 说明 |
+|---|---|---|
+| `spec_version: "0.1"` | `spec_version: "0.2"` | |
+| `name` 允许大写字母和下划线 | 名称规则与 Agent Plugins 一致（4.4） | 使智能体可打包为插件 |
+| 无发布者 | 新增 `publisher` | 构成智能体的标识 |
+| `harness.adapter` | `harness.base`，并新增 `version`、`preset` | 字段指 harness 而非适配器 |
+| `harness.stateless`、`timeout`、`max_iterations`、`config` | `limits`；其余置于 `extensions` | |
+| `instructions`（文本或路径，依内容判断） | `instructions` 与 `instructions_file` | 消除歧义 |
+| `skills` 可内联 | 仅目录形式 | 与 Agent Skills 一致 |
+| `tools.builtins` | `permissions` | 由允许清单改为允许、确认、拒绝三级 |
+| `tools.functions` | 删除 | 工具统一由 MCP 服务提供 |
+| `tools.agents` 与 `agents`（完整的智能体定义） | `agents`（子代理定义文件） | 子代理由同一 harness 运行 |
+| `mcp` 服务配置中的 `allowed_tools`、`proxy_mode` | 删除，改由 `permissions` 表达 | |
+| `hooks` 的自定义结构 | 采用通行的钩子声明结构（7.6） | |
+| `plugins[].on_mismatch`、`on_partial_match` | `plugins[].optional` | |
+| `plugins[].integrity` | 构建报告记录摘要 | |
+| 无 | 新增 `sources` | |
+| 无 | 新增 `credentials` | 原 `model.auth`、`sandbox.credential_proxy`、`rag.acl_passthrough` 归并于此 |
+| `guardrails` 的 `function`、`prompt` 类型、`labels`、`redirect` 动作 | 仅保留 CEL 条件规则，动作为 `ask`、`deny` | 其余不具备跨 harness 的可移植性 |
+| `sandbox.type` 等机制性字段 | 仅声明文件系统和网络的约束 | 实施机制由 harness 或启动方决定 |
+| `memory.mount`、`write_policy` 等 | 简化，并标为实验性 | |
+| `trajectory` 的 `format`、`sink`、`path` 等 | 仅保留 `record`、`redact` | 格式固定为 ATIF |
+| `eval` 可内联 | 仅引用独立的评测套件文档 | |
+| `workflow` | 保留字段 | 见 D.10 |
+| `x-harness` | `extensions` | 与 Agent Plugins 的扩展约定一致 |
+| 自定义的插件编写格式 `plugin.yaml` | 删除 | 插件包格式为 Agent Plugins |
+
+## 参考文献
+
+[1] Agent Client Protocol，https://agentclientprotocol.com/
+
+[2] Unified Harness Protocol，https://unifiedharnessprotocol.org/
+
+[3] OpenAPI Specification
+
+[4] Claude Code 文档：Plugins、Mods，https://code.claude.com/docs/
+
+[5] AgentSpec: Customizable Runtime Enforcement for Safe and Reliable LLM Agents，arXiv:2503.18666
