@@ -15,6 +15,10 @@ Composable Agent Specification
 
 `IMPLEMENTATION.md` 和 `VERIFICATION.md` 描述的是 0.1.0，将随实现一并替换。
 
+0.2 的局部实现：`schema/0.2/` 和 `agentspec/adapter_client.py` 提供适配器描述/输出契约及
+只读 describe/probe 调用，见 [适配器增量边界](docs/harness-adapters-0.2.md)。
+这不代表完整 Agent 0.2 校验、构建或真实 Harness 已实现；旧 CLI 和执行代码仍为 0.1。
+
 ## 范围
 
 规范规定：
