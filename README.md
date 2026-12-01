@@ -19,6 +19,9 @@ Composable Agent Specification
 只读 describe/probe 调用，见 [适配器增量边界](docs/harness-adapters-0.2.md)。
 这不代表完整 Agent 0.2 校验、构建或真实 Harness 已实现；旧 CLI 和执行代码仍为 0.1。
 
+插件声明的局部检查位于 `agentspec/spec02_plugins.py`，涵盖扩展、引用、配置、模块提供者和重名规则。
+完整范围及 29 个一级字段的插件归属见 [插件声明增量](docs/agent-plugins-0.2.md)；尚未接入旧 CLI。
+
 ## 范围
 
 规范规定：
